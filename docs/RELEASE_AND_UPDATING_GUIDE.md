@@ -16,7 +16,7 @@ Because DiffAtlas persists all Time Machine snapshots (`snapshots/`), recent wor
 ```bash
 agy plugin install https://github.com/JiuYue-sky/DiffAtlas
 # Or pin a specific release tag:
-agy plugin install https://github.com/JiuYue-sky/DiffAtlas/tree/v0.1.0
+agy plugin install https://github.com/JiuYue-sky/DiffAtlas/tree/v0.1.1
 ```
 
 ### Upgrading from GitHub Releases Archive

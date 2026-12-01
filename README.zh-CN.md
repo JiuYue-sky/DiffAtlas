@@ -2,7 +2,7 @@
 
 **语言 / Language**：**简体中文** | [English](./README.md)
 
-![Version](https://img.shields.io/badge/version-v0.1.0-blue)
+![Version](https://img.shields.io/badge/version-v0.1.1-blue)
 ![Google Antigravity](https://img.shields.io/badge/Google_Antigravity_%28agy%29-Native_MCP_App_Plugin-4285F4)
 ![MCP Apps](https://img.shields.io/badge/MCP_Apps-SEP--1865-6E40C9)
 ![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D6)

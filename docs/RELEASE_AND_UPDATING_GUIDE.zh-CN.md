@@ -16,7 +16,7 @@ DiffAtlas 将全部时光机快照（`snapshots/`）、最近工作区记录（`
 ```bash
 agy plugin install https://github.com/JiuYue-sky/DiffAtlas
 # 或指定特定版本 Tag：
-agy plugin install https://github.com/JiuYue-sky/DiffAtlas/tree/v0.1.0
+agy plugin install https://github.com/JiuYue-sky/DiffAtlas/tree/v0.1.1
 ```
 
 ### 通过 GitHub Releases 离线压缩包升级

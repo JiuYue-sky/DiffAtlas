@@ -5,7 +5,7 @@
 
 ---
 
-## [0.1.1] - 2026-11-29
+## [0.1.1] - 2026-12-01
 
 ### 中文更新说明
 
@@ -45,6 +45,7 @@
 8. Windows Antigravity 2.36.0 从全局侧栏打开 C 盘千文件工作区，冷加载的服务端总耗时为 2.01 秒，面板显示 1000 个代码文件、799 条依赖边。The Windows host reported 1,000 indexed files, 799 dependency edges and 2.01 s of server time on a global workbench cache miss.
 9. 使用全局安装包的 HTML、真实 MCP 服务和 SDK AppBridge 在浏览器验证 A/B 目录切换、全局空参复用、宿主与手选响应交错。新增两项缓存回归测试，覆盖旧扫描最后完成以及刷新期间有普通读取的情况。Browser checks exercised the installed workbench through the SDK bridge. Regression tests cover out-of-order scan completion and reads during a refresh.
 10. 本次工作区及刷新修复在 Windows x64 和 WSL2 Ubuntu 24.04.3 x64 上使用 Node.js 20.20.2、22.23.5 各通过 53 项测试和 15 项自检。The workspace and refresh fixes passed all 53 tests and 15 audit checks in each of the four platform/runtime combinations.
+11. 「加载工作区」按钮与原地刷新改动新增 3 项回归测试（Windows 分隔符、大小写、末尾斜杠及 UNC 路径比较，按钮与提示文案），Windows x64 本地共通过 56 项测试和 15 项自检。版本徽章、离线安装示例和指定版本安装命令同步更新为 `v0.1.1`。The "Load workspace" button and in-place refresh add three regression tests covering Windows separator, case, trailing-slash and UNC path comparison plus the button and hint copy. All 56 tests and 15 audit checks passed locally on Windows x64. Version badges, offline install examples and the pinned install command now reference `v0.1.1`.
 
 ## [0.1.0] - 2026-11-27
 
