@@ -1,7 +1,7 @@
 {
   "name": "diffatlas",
   "displayName": "DiffAtlas",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Visual git diff review, deterministic multi-language dependency blast-radius graph (TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, C#), workspace file tree, native fileView jump, and millisecond Agent checkpoint rollback workbench for Google Antigravity (agy) and MCP Apps.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

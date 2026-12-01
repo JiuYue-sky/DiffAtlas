@@ -47,25 +47,25 @@ agy plugin list
 2. Verify checksum:
    ```bash
    # macOS / Linux
-   shasum -a 256 -c diffatlas-plugin-v0.1.1.tar.gz.sha256
+   shasum -a 256 -c diffatlas-plugin-v0.1.2.tar.gz.sha256
    # or
-   sha256sum -c diffatlas-plugin-v0.1.1.tar.gz.sha256
+   sha256sum -c diffatlas-plugin-v0.1.2.tar.gz.sha256
    ```
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\diffatlas-plugin-v0.1.1.zip -Algorithm SHA256
-   Get-Content .\diffatlas-plugin-v0.1.1.zip.sha256
+   Get-FileHash .\diffatlas-plugin-v0.1.2.zip -Algorithm SHA256
+   Get-Content .\diffatlas-plugin-v0.1.2.zip.sha256
    ```
 3. Extract `diffatlas/` into `~/.gemini/config/plugins/`:
    ```bash
    # macOS / Linux
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf diffatlas-plugin-v0.1.1.tar.gz -C ~/.gemini/config/plugins
+   tar -xzf diffatlas-plugin-v0.1.2.tar.gz -C ~/.gemini/config/plugins
    ```
    ```powershell
    # Windows PowerShell
    New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-   Expand-Archive -Path .\diffatlas-plugin-v0.1.1.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+   Expand-Archive -Path .\diffatlas-plugin-v0.1.2.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
    ```
 4. Confirm in Antigravity App under **Customizations > Installed** (no restart required for newly added plugins).
 

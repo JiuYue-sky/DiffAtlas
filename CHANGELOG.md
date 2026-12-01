@@ -5,6 +5,28 @@
 
 ---
 
+## [0.1.2] - 2026-12-01
+
+### 中文更新说明
+
+- **首页文档重构**：重写中英文 README，把架构蓝图、载体兼容矩阵、MCP 工具表与项目目录树移出首页（这些内容已由 `docs/` 下的架构、安装、适用范围文档覆盖），首页只保留定位、使用场景、核心能力、快速开始、适用边界与文档索引。
+- **阅读时长**：英文 README 从约 14 分钟降到约 5 分钟，中文 README 从约 15 分钟降到约 4.5 分钟。
+- **补充 CLI 前置步骤**：快速开始新增 Antigravity CLI（`agy`）的安装与验证步骤，并说明插件安装器会直接从 Git 仓库克隆插件；修正原文只给命令、未交代「需先安装 CLI」的问题。
+- **语言互跳**：中英文 README 保留双向跳转，仓库主页默认展示英文，首屏即可切换到简体中文版。
+- **版本号统一**：`plugin.json`、`package.json`、插件身份常量与文档中的产物文件名同步升至 `0.1.2`。
+- **无功能变更**：本版本只包含文档与版本号调整，插件运行时行为与 v0.1.1 完全一致。
+
+### English release notes
+
+- **Homepage rewrite**: rebuilt both READMEs in English and Simplified Chinese. The architecture blueprint, surface compatibility matrix, MCP tool table and project directory tree moved out of the homepage — that material is already covered by the architecture, installation and scope documents under `docs/`. The homepage now keeps only positioning, use cases, core capabilities, quick start, boundaries and a documentation index.
+- **Reading time**: the English README dropped from roughly 14 minutes to about 5 minutes, and the Chinese one from roughly 15 minutes to about 4.5 minutes.
+- **CLI prerequisite documented**: quick start now includes the Antigravity CLI (`agy`) install and verification steps, and states that the plugin installer clones directly from a Git repository. Previously the commands were listed without mentioning that the CLI has to be installed first.
+- **Language switch**: both READMEs keep a working two-way switch. The repository homepage shows English by default and links to the Simplified Chinese version from the first screen.
+- **Version alignment**: `plugin.json`, `package.json`, the plugin identity constant and the artifact filenames used in the documentation are now `0.1.2`.
+- **No functional changes**: this release only touches documentation and version numbers; runtime behaviour is identical to v0.1.1.
+
+---
+
 ## [0.1.1] - 2026-12-01
 
 ### 中文更新说明

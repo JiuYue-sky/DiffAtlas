@@ -47,25 +47,25 @@ agy plugin list
 2. 核对 SHA-256 完整性：
    ```bash
    # macOS / Linux
-   shasum -a 256 -c diffatlas-plugin-v0.1.1.tar.gz.sha256
+   shasum -a 256 -c diffatlas-plugin-v0.1.2.tar.gz.sha256
    # 或
-   sha256sum -c diffatlas-plugin-v0.1.1.tar.gz.sha256
+   sha256sum -c diffatlas-plugin-v0.1.2.tar.gz.sha256
    ```
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\diffatlas-plugin-v0.1.1.zip -Algorithm SHA256
-   Get-Content .\diffatlas-plugin-v0.1.1.zip.sha256
+   Get-FileHash .\diffatlas-plugin-v0.1.2.zip -Algorithm SHA256
+   Get-Content .\diffatlas-plugin-v0.1.2.zip.sha256
    ```
 3. 将 `diffatlas/` 解压至全局插件目录：
    ```bash
    # macOS / Linux
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf diffatlas-plugin-v0.1.1.tar.gz -C ~/.gemini/config/plugins
+   tar -xzf diffatlas-plugin-v0.1.2.tar.gz -C ~/.gemini/config/plugins
    ```
    ```powershell
    # Windows PowerShell
    New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-   Expand-Archive -Path .\diffatlas-plugin-v0.1.1.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+   Expand-Archive -Path .\diffatlas-plugin-v0.1.2.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
    ```
 4. 在 Antigravity App 的 **Customizations > Installed** 确认 `DiffAtlas` 已启用（新插件自动发现，无需重启）。
 
