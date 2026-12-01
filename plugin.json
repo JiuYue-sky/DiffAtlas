@@ -1,8 +1,9 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "diffatlas",
   "displayName": "DiffAtlas",
   "version": "0.1.2",
-  "description": "Visual git diff review, deterministic multi-language dependency blast-radius graph (TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, C#), workspace file tree, native fileView jump, and millisecond Agent checkpoint rollback workbench for Google Antigravity (agy) and MCP Apps.",
+  "description": "Visual Git diff review, 8-language dependency blast-radius graph with file:line evidence, and human-controlled Agent checkpoint rollback.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open DiffAtlas workbench to inspect changed files and impact radius",
@@ -14,5 +15,18 @@
     "url": "https://github.com/JiuYue-sky"
   },
   "homepage": "https://github.com/JiuYue-sky/DiffAtlas#readme",
-  "repository": "https://github.com/JiuYue-sky/DiffAtlas"
+  "repository": "https://github.com/JiuYue-sky/DiffAtlas",
+  "license": "MIT",
+  "keywords": [
+    "git-diff",
+    "code-review",
+    "dependency-graph",
+    "impact-analysis",
+    "blast-radius",
+    "rollback",
+    "checkpoints",
+    "time-machine",
+    "mcp-app",
+    "polyglot"
+  ]
 }

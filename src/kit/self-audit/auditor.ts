@@ -47,16 +47,21 @@ export interface SelfAuditReport {
 }
 
 const ALLOWED_PLUGIN_JSON_KEYS = new Set([
+  '$schema',
   'name',
   'displayName',
   'version',
   'description',
   'logo',
   'suggestedPrompts',
+  'skills',
   'disabled',
   'author',
   'homepage',
   'repository',
+  'license',
+  'keywords',
+  'extensions',
 ]);
 
 function isValidManifestAuthor(author: unknown): boolean {
@@ -64,8 +69,9 @@ function isValidManifestAuthor(author: unknown): boolean {
   if (typeof author === 'string') return author.trim().length > 0;
   if (!author || typeof author !== 'object' || Array.isArray(author)) return false;
   const fields = author as Record<string, unknown>;
-  return Object.keys(fields).every((key) => key === 'name' || key === 'url') &&
+  return Object.keys(fields).every((key) => key === 'name' || key === 'url' || key === 'email') &&
     typeof fields.name === 'string' && fields.name.trim().length > 0 &&
+    (fields.email === undefined || (typeof fields.email === 'string' && fields.email.trim().length > 0)) &&
     (fields.url === undefined || (typeof fields.url === 'string' &&
       URL.canParse(fields.url) && new URL(fields.url).protocol === 'https:'));
 }
@@ -182,6 +188,13 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
       prompts.length <= 3 &&
       prompts.every((p) => typeof p === 'string' && p.trim().length > 0);
     const authorValid = isValidManifestAuthor(manifest.author);
+    const licenseValid =
+      manifest.license === undefined ||
+      (typeof manifest.license === 'string' && manifest.license.trim().length > 0);
+    const keywordsValid =
+      manifest.keywords === undefined ||
+      (Array.isArray(manifest.keywords) &&
+        manifest.keywords.every((kw) => typeof kw === 'string' && kw.trim().length > 0));
     const versionSemverValid = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
 
     // Cross-check version parity with root package.json
@@ -198,13 +211,15 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
       logoCleanRelative &&
       promptsValid &&
       authorValid &&
+      licenseValid &&
+      keywordsValid &&
       versionSemverValid &&
       versionMatchesPackage;
 
     record(
       'plugin_manifest_whitelist',
       ok,
-      `name=${nameStr}, version=${version} (matchesPkg=${versionMatchesPackage}), displayName=${displayNameStr}, unknownKeys=${JSON.stringify(unknownKeys)}, brandPrefixClean=${!hasForbiddenPrefix}, logoOk=${logoCleanRelative}, prompts=${prompts.length}, authorOk=${authorValid}`,
+      `name=${nameStr}, version=${version} (matchesPkg=${versionMatchesPackage}), displayName=${displayNameStr}, unknownKeys=${JSON.stringify(unknownKeys)}, brandPrefixClean=${!hasForbiddenPrefix}, logoOk=${logoCleanRelative}, prompts=${prompts.length}, authorOk=${authorValid}, licenseOk=${licenseValid}, keywordsOk=${keywordsValid}`,
     );
   } catch (err) {
     record('plugin_manifest_whitelist', false, `Failed reading plugin.json: ${String(err)}`);

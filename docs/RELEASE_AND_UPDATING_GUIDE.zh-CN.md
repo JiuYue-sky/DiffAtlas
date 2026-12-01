@@ -90,7 +90,7 @@ DiffAtlas 从首个测试版起即按官方 Marketplace 准入标准构建：
 - 根目录 `plugin.json` 严格遵循 `https://antigravity.google/schemas/v1/plugin.json`（含 `name`、`displayName`、`version`、`description`、`logo`、3 条 `suggestedPrompts`、`author`、`homepage`、`repository`、`license`、`keywords`）。
 - 随包提供高对比度双主题 1:1 图标 `assets/logo.svg`（内置 >10% 外边距）。
 - 零原生二进制依赖、零外部网络请求、全量宽松开源许可证传递依赖链与完备的 `README.md`。
-- 待测试版稳定迈入 `v0.1.0`+ 后，使用 `agy plugin validate --strict .` 校验零警告并按官方 [Build & Publish Plugins 指南](https://antigravity.google/docs/build-plugins#publish-to-the-antigravity-marketplace) 提交；上架后即可在 `README.md` 中嵌入 `antigravity://plugin/diffatlas?marketplace=antigravity-plugins-partners` 一键直达深链。
+- 待测试版稳定迈入 `v0.1.0`+ 后，使用 `agy plugin validate --strict .` 校验零警告并通过官方 [Antigravity Marketplace 合作伙伴提交表单](https://forms.gle/2EX5RFYPoJe1UgxR9) 提交审核（详见 [Build & Publish Plugins 指南](https://antigravity.google/docs/build-plugins#publish-to-the-antigravity-marketplace)）；上架后即可在 `README.md` 中嵌入 `antigravity://plugin/diffatlas?marketplace=antigravity-plugins-partners` 一键直达深链。
 
 ---
 

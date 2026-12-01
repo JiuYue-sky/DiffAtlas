@@ -90,7 +90,7 @@ DiffAtlas is structured from day one to satisfy Google Antigravity Marketplace i
 - Root `plugin.json` conforms strictly to `https://antigravity.google/schemas/v1/plugin.json` (`name`, `displayName`, `version`, `description`, `logo`, `suggestedPrompts` [3], `author`, `homepage`, `repository`, `license`, `keywords`).
 - Bundled 1:1 high-contrast dual-theme icon at `assets/logo.svg` with >10% outer padding.
 - Zero native binaries, zero external network dependencies, permissive MIT/Apache-2.0 transitive dependency tree, and clean `README.md`.
-- Once stable (`v0.1.0`+), validate locally with `agy plugin validate --strict .` and submit via the official [Antigravity Marketplace intake guide](https://antigravity.google/docs/build-plugins#publish-to-the-antigravity-marketplace). After approval, add `antigravity://plugin/diffatlas?marketplace=antigravity-plugins-partners` deep links to `README.md`.
+- Once stable (`v0.1.0`+), validate locally with `agy plugin validate --strict .` and submit via the official [Antigravity Marketplace partner intake form](https://forms.gle/2EX5RFYPoJe1UgxR9) (see the [Build & Publish Plugins guide](https://antigravity.google/docs/build-plugins#publish-to-the-antigravity-marketplace)). After approval, add `antigravity://plugin/diffatlas?marketplace=antigravity-plugins-partners` deep links to `README.md`.
 
 ---
 
