@@ -111,6 +111,29 @@ body,
   gap: 10px;
 }
 
+.da-workspace-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.da-workspace-picker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.da-workspace-picker-row input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.da-workspace-picker-row button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .da-shell.has-preview .da-upper-pane {
   flex: 1 1 0;
   min-height: 96px;

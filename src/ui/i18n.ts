@@ -1,9 +1,13 @@
+import { chineseNotice } from './notice-translations.js';
 import type { PluginUiLocale } from '../kit/types.js';
 import type { GitFileStatus } from '../core/git-workspace.js';
 import type { ImpactTier } from '../core/impact-analyzer.js';
 import type { RollbackFileDisposition } from '../core/snapshot-engine.js';
 
 export interface UiStrings {
+  notice: (message: string) => string;
+  diffPreview: (diff: string) => string;
+  edgeTitle: (source: string, target: string, confidence: string, kind: string) => string;
   surfaceAux: string;
   surfaceGlobal: string;
   themeValue: Record<'light' | 'dark' | 'system', string>;
@@ -20,10 +24,18 @@ export interface UiStrings {
   syncingBtn: string;
   dismissBtn: string;
   loadingWorkspace: string;
+  noWorkspace: string;
+  workspacePathLabel: string;
+  absolutePathPlaceholder: string;
+  absolutePathRequired: string;
+  openWorkspace: string;
+  hostWorkspacesLabel: string;
+  chooseWorkspaceHint: string;
   loadingGraphState: string;
   unbornGitBanner: (count: number) => string;
   bridgeErrorPrefix: string;
   kpiWorkspace: string;
+  manuallySelectedWorkspace: string;
   kpiBlastRadius: string;
   kpiBlastSummary: (chg: number, hop1: number, hop2: number) => string;
   kpiRecommendedTests: string;
@@ -102,6 +114,9 @@ export interface UiStrings {
 }
 
 const EN_STRINGS: UiStrings = {
+  notice: (message) => message,
+  diffPreview: (diff) => diff,
+  edgeTitle: (source, target, confidence, kind) => `${source} imports ${target} (${confidence} · ${kind})`,
   surfaceAux: 'Aux Pane',
   surfaceGlobal: 'Global Sidebar',
   themeValue: { system: 'system', light: 'light', dark: 'dark' },
@@ -118,11 +133,19 @@ const EN_STRINGS: UiStrings = {
   syncingBtn: 'Syncing…',
   dismissBtn: 'Dismiss',
   loadingWorkspace: 'Loading…',
+  noWorkspace: 'No workspace selected',
+  workspacePathLabel: 'Workspace path',
+  absolutePathPlaceholder: 'Absolute folder path',
+  absolutePathRequired: 'Enter an absolute folder path.',
+  openWorkspace: 'Load workspace',
+  hostWorkspacesLabel: 'Folders in this workspace',
+  chooseWorkspaceHint: 'Enter a folder path or pick a workspace above to inspect its files and changes.',
   loadingGraphState: 'Scanning workspace files and dependency graph…',
   unbornGitBanner: (n) =>
     `Initial Git repository (no HEAD commit yet): all ${n} untracked files appear as Hop 0. Run an initial git commit to track incremental diffs, or click "Impact" on any file to simulate its 1–2 hop blast radius.`,
   bridgeErrorPrefix: 'Bridge / Tool Error:',
   kpiWorkspace: 'Workspace',
+  manuallySelectedWorkspace: 'Manually selected workspace',
   kpiBlastRadius: 'Blast Radius',
   kpiBlastSummary: (c, h1, h2) => `${c} chg · ${h1} 1-hop · ${h2} 2-hop`,
   kpiRecommendedTests: 'Recommended Tests',
@@ -230,6 +253,13 @@ const EN_STRINGS: UiStrings = {
 };
 
 const ZH_CN_STRINGS: UiStrings = {
+  notice: chineseNotice,
+  diffPreview: (diff) => diff
+    .replace(/^\[Binary file — ([\d.,\s]+) bytes; unified text diff unavailable\]$/, '［二进制文件，$1 字节，无法显示文本差异］')
+    .replace(/^\[File deleted from working tree: (.+)\]$/, '［文件已从工作区删除：$1］')
+    .replace(/\n\.\.\. \[Preview capped at 16 KiB\]$/, '\n…［预览仅显示前 16 KiB］')
+    .replace(/\n\.\.\. \[Diff truncated — use chunked reader for full file\]$/, '\n…［差异内容已截断，可分块读取完整文件］'),
+  edgeTitle: (source, target, confidence, kind) => `${source} 导入 ${target}（${chineseNotice(confidence)} · ${chineseNotice(kind)}）`,
   surfaceAux: '右侧面板',
   surfaceGlobal: '全局侧栏',
   themeValue: { system: '跟随宿主', light: '浅色', dark: '深色' },
@@ -246,11 +276,19 @@ const ZH_CN_STRINGS: UiStrings = {
   syncingBtn: '同步中…',
   dismissBtn: '关闭',
   loadingWorkspace: '加载中…',
+  noWorkspace: '尚未选择工作区',
+  workspacePathLabel: '工作区路径',
+  absolutePathPlaceholder: '文件夹的绝对路径',
+  absolutePathRequired: '请输入文件夹的绝对路径。',
+  openWorkspace: '加载工作区',
+  hostWorkspacesLabel: '当前工作区中的文件夹',
+  chooseWorkspaceHint: '输入文件夹路径或选择上方的工作区，即可查看其中的文件和改动。',
   loadingGraphState: '正在快速加载工作区与依赖影响图…',
   unbornGitBanner: (n) =>
     `当前仓库尚未执行首次 Git 提交（无 HEAD 基线）：全部 ${n} 个未跟踪文件均显示为 Hop 0。执行首次 git commit 后将仅高亮增量修改；现在也可在文件树点击「影响」单独预演任意模块的 1～2 跳波及范围。`,
   bridgeErrorPrefix: '桥接 / 工具错误：',
   kpiWorkspace: '当前工作区',
+  manuallySelectedWorkspace: '手动选择的工作区',
   kpiBlastRadius: '变更波及面',
   kpiBlastSummary: (c, h1, h2) => `${c} 改动 · ${h1} 一跳 · ${h2} 二跳`,
   kpiRecommendedTests: '推荐测试',
@@ -348,12 +386,12 @@ const ZH_CN_STRINGS: UiStrings = {
   bannerSimulated: (p) => `已完成单文件波及预演: ${p}`,
   bannerClearedContext: '已清空输入框中的 DiffAtlas 上下文胶囊。',
   bannerAttachedContext: (n) => `已将 ${n} 个文件挂入下一轮对话上下文胶囊（发送下一条消息时生效）。`,
-  errRefreshFailed: (msg) => `刷新失败：${msg}`,
-  errDiffFailed: (msg) => msg || '无法加载文件差异。',
-  errSimFailed: (msg) => `影响预演失败：${msg}`,
-  errAttachFailed: (msg) => `挂入上下文胶囊失败：${msg}`,
-  errPreviewRollbackFailed: (msg) => msg || '回滚预览失败。',
-  errRollbackFailed: (msg) => msg || '回滚执行失败。',
+  errRefreshFailed: (msg) => `刷新失败：${chineseNotice(msg)}`,
+  errDiffFailed: (msg) => msg ? chineseNotice(msg) : '无法加载文件差异。',
+  errSimFailed: (msg) => `影响预演失败：${chineseNotice(msg)}`,
+  errAttachFailed: (msg) => `挂入上下文胶囊失败：${chineseNotice(msg)}`,
+  errPreviewRollbackFailed: (msg) => msg ? chineseNotice(msg) : '回滚预览失败。',
+  errRollbackFailed: (msg) => msg ? chineseNotice(msg) : '回滚执行失败。',
 };
 
 export function getUiStrings(locale: PluginUiLocale): UiStrings {

@@ -1,6 +1,6 @@
 {
   "name": "diffatlas",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Native MCP App & Lifecycle Hooks workbench plugin for Google Antigravity (agy): visual git diff review, deterministic multi-language dependency blast-radius graph (TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, C#), native fileView jump, and millisecond Agent rollback time-machine.",
   "author": "JiuYue <jiuyue200712@gmail.com>",
   "homepage": "https://github.com/JiuYue-sky/DiffAtlas#readme",
@@ -73,7 +73,8 @@
     "test": "vitest run",
     "audit:self": "node scripts/self-audit.mjs",
     "package:release": "node scripts/package-release.mjs",
-    "verify": "npm run typecheck && npm run build && npm test && npm run audit:self"
+    "verify": "npm run typecheck && npm run build && npm test && npm run audit:self",
+    "verify:global": "npm run typecheck && npm run build -- --global-stage && npm test && npm run audit:self -- --global-stage"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.0.0",

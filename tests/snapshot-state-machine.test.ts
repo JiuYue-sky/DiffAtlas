@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { build } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SnapshotEngine } from '../src/core/snapshot-engine.js';
 import { runCommandSafe } from '../src/kit/process-guard.js';
@@ -11,6 +12,19 @@ function makeTempDir(prefix: string): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(d);
   return d;
+}
+
+async function buildHookFixture(): Promise<string> {
+  const outfile = path.join(makeTempDir('da-hook-bundle-'), 'lifecycle-hook.cjs');
+  await build({
+    entryPoints: [path.resolve('src/hooks/lifecycle-hook.ts')],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    target: 'node20',
+    format: 'cjs',
+  });
+  return outfile;
 }
 
 afterEach(() => {
@@ -406,18 +420,7 @@ describe('Snapshot & Rollback State Machine (SnapEngine)', () => {
     fs.writeFileSync(path.join(repoA, 'shared.ts'), 'repoA_original\n', 'utf8');
     fs.writeFileSync(path.join(repoB, 'shared.ts'), 'repoB_original\n', 'utf8');
 
-    const hookCjs = path.resolve('dist/hooks/lifecycle-hook.cjs');
-    if (!fs.existsSync(hookCjs)) {
-      const { build: esbuild } = await import('esbuild');
-      await esbuild({
-        entryPoints: [path.resolve('src/hooks/lifecycle-hook.ts')],
-        outfile: hookCjs,
-        bundle: true,
-        platform: 'node',
-        target: 'node20',
-        format: 'cjs',
-      });
-    }
+    const hookCjs = await buildHookFixture();
     const payload = JSON.stringify({
       hookEventName: 'PreToolUse',
       conversationId: 'conv_multiroot',
@@ -493,16 +496,7 @@ describe('Snapshot & Rollback State Machine (SnapEngine)', () => {
     }
 
     // Parallel hook execution via compiled CJS hook (tests async stdin + lockfile serialization)
-    const hookCjs = path.resolve('dist/hooks/lifecycle-hook.cjs');
-    const { build: esbuild } = await import('esbuild');
-    await esbuild({
-      entryPoints: [path.resolve('src/hooks/lifecycle-hook.ts')],
-      outfile: hookCjs,
-      bundle: true,
-      platform: 'node',
-      target: 'node20',
-      format: 'cjs',
-    });
+    const hookCjs = await buildHookFixture();
 
     const mkPayload = (target: string, id: string) =>
       JSON.stringify({

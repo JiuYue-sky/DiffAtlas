@@ -47,22 +47,28 @@ export interface SelfAuditReport {
 }
 
 const ALLOWED_PLUGIN_JSON_KEYS = new Set([
-  '$schema',
   'name',
   'displayName',
   'version',
   'description',
   'logo',
   'suggestedPrompts',
-  'skills',
   'disabled',
   'author',
   'homepage',
   'repository',
-  'license',
-  'keywords',
-  'extensions',
 ]);
+
+function isValidManifestAuthor(author: unknown): boolean {
+  if (author === undefined) return true;
+  if (typeof author === 'string') return author.trim().length > 0;
+  if (!author || typeof author !== 'object' || Array.isArray(author)) return false;
+  const fields = author as Record<string, unknown>;
+  return Object.keys(fields).every((key) => key === 'name' || key === 'url') &&
+    typeof fields.name === 'string' && fields.name.trim().length > 0 &&
+    (fields.url === undefined || (typeof fields.url === 'string' &&
+      URL.canParse(fields.url) && new URL(fields.url).protocol === 'https:'));
+}
 
 const FORBIDDEN_BRAND_PREFIXES = ['antigravity', 'gemini', 'google', 'claude', 'cursor'];
 
@@ -175,19 +181,7 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
       prompts.length >= 1 &&
       prompts.length <= 3 &&
       prompts.every((p) => typeof p === 'string' && p.trim().length > 0);
-    const authorValid =
-      typeof manifest.author === 'string'
-        ? manifest.author.trim().length > 0
-        : Boolean(
-            manifest.author &&
-              typeof manifest.author === 'object' &&
-              !Array.isArray(manifest.author) &&
-              typeof (manifest.author as { name?: unknown }).name === 'string' &&
-              ((manifest.author as { name: string }).name.trim().length > 0),
-          );
-    const keywordsValid =
-      manifest.keywords === undefined ||
-      (Array.isArray(manifest.keywords) && manifest.keywords.every((k) => typeof k === 'string' && k.trim().length > 0));
+    const authorValid = isValidManifestAuthor(manifest.author);
     const versionSemverValid = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
 
     // Cross-check version parity with root package.json
@@ -204,7 +198,6 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
       logoCleanRelative &&
       promptsValid &&
       authorValid &&
-      keywordsValid &&
       versionSemverValid &&
       versionMatchesPackage;
 
@@ -443,6 +436,17 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
   const serverBundlePath = path.join(stagedPluginDir, 'dist', 'server', 'index.mjs');
   const hookBundlePath = path.join(stagedPluginDir, 'dist', 'hooks', 'lifecycle-hook.cjs');
   const bundlesToCheck = options.expectHooks ? [serverBundlePath, hookBundlePath] : [serverBundlePath];
+  const staleBundles = [uiHtmlPath, ...bundlesToCheck].filter((stagedFile) => {
+    const builtFile = path.join(projectRoot, path.relative(stagedPluginDir, stagedFile));
+    return !fs.existsSync(stagedFile) || !fs.existsSync(builtFile) ||
+      !fs.readFileSync(stagedFile).equals(fs.readFileSync(builtFile));
+  });
+  record(
+    'staged_bundles_match_dist',
+    staleBundles.length === 0,
+    staleBundles.length === 0 ? 'Staged runtime files match dist byte-for-byte' :
+      `Missing or mismatched: ${staleBundles.map((file) => path.basename(file)).join(', ')}`,
+  );
   const syntaxFailures: string[] = [];
   for (const bPath of bundlesToCheck) {
     const res = await runCommandSafe(process.execPath, ['--check', bPath], { timeoutMs: 5_000 });
@@ -747,7 +751,7 @@ export async function runPluginSelfAudit(options: RunSelfAuditOptions): Promise<
         pluginId: options.pluginId,
         version,
         distDir: './dist',
-        stagedPluginDir: `./.agents/plugins/${options.pluginId}`,
+        stagedPluginDir: `./${toPosixPath(path.relative(projectRoot, stagedPluginDir))}`,
         verifiedAt: new Date().toISOString(),
         cleanroom: cleanroomSummary,
       },

@@ -12,3 +12,4 @@ Thumbs.db
 # `dist/ui/app.html`) tracked so `agy plugin install https://github.com/JiuYue-sky/DiffAtlas` works with zero build step.
 dist/build_verification.json
 dist/release/
+dist/staging/

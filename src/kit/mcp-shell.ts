@@ -110,6 +110,7 @@ export function enforceTrajectoryBudget(
     _truncatedForTrajectory: true,
     _originalBytes: totalBytes,
     serverVersion: structuredContent.serverVersion,
+    ...(typeof structuredContent.workspaceRoot === 'string' ? { workspaceRoot: structuredContent.workspaceRoot } : {}),
     generatedAt: structuredContent.generatedAt ?? new Date().toISOString(),
     notice:
       'Initial payload exceeded 768 KiB trajectory safety budget; UI will hydrate full state via app-only tool.',
@@ -358,8 +359,9 @@ export class McpPluginShell {
         encoding: z.enum(['utf8', 'base64']).optional(),
       }),
       handler: async (args) => {
-        const resolvedDefault = this.defaultWorkspaceResolver ? await this.defaultWorkspaceResolver() : null;
-        const wsRoot = args.workspaceRoot?.trim() || resolvedDefault || process.cwd();
+        const wsRoot = args.workspaceRoot?.trim() ??
+          (this.defaultWorkspaceResolver ? await this.defaultWorkspaceResolver() : process.cwd());
+        if (!wsRoot) throw new Error('Select a workspace before reading a file.');
         const guard = new PathGuard(wsRoot);
         return readSafeFileChunk(guard, {
           workspaceRoot: guard.workspaceRoot,

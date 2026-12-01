@@ -5,6 +5,47 @@
 
 ---
 
+## [0.1.1] - 2026-11-29
+
+### 中文更新说明
+
+- 复用会话面板时跟随宿主新指定的工作区，保留可选的宿主目录；全局侧栏空参数重开时保留手选目录。重叠刷新按请求发起顺序决定哪份结果可以写入缓存，普通读取优先等待正在进行的刷新。
+- 依赖分析器对未命中解析缓存的源码分批读取，每批最多 4 个文件，再按原顺序生成依赖图。改善了 Windows 默认临时目录中千文件冷扫描的耗时。
+- 全局构建完成后，将开发工作区中同源的旧 DiffAtlas 副本完整移出插件发现目录；无法识别的同名插件会报告冲突。检查点列表与工作台统一返回相同格式的工作区路径，预览已失效的检查点时，提示可随界面切换中英文。
+- 全局安装使用 Antigravity 官方的用户插件目录。侧栏和会话侧面板沿用同一工作台入口。宿主提供唯一可用工作区时可自动打开；没有明确目标时，可从最近目录选择或输入本地目录的绝对路径。
+- 全局启动不再扫描最近打开的项目或启动器所在目录。手动选择无效时显示错误；切换目录时隔离各项目的数据和检查点。
+- 构建和自检增加全局安装的暂存方式，避免开发镜像和全局插件同名。快照测试改用临时产物，保留干净构建生成的发布文件。
+- 插件清单按本机官方指南列出的字段校验。许可证、关键字及联系信息保留在 npm 元数据中。
+- 全局侧栏复用已打开的面板时保留手动选择，并标出选择来源。此次本机部署将旧数据复制到宿主提供的数据目录，保留原始快照和 50 个恢复点。
+- 改动范围及跨模块提醒随面板语言即时切换。同样处理 Git 扫描降级、动态依赖、文件预览回退和回滚提示，保留路径、错误码和外部诊断原文。
+- 工作区路径旁的按钮由「打开文件夹」改为「加载工作区」，避免被误认为会打开系统文件管理器。再次提交当前已显示的工作区（忽略分隔符、大小写和末尾斜杠差异）时，保留面板内容并原地强制刷新，不再先清空。
+
+### English release notes
+
+- Reused conversation panes follow the workspace requested by the host and keep the host directory choices available. An empty global invocation preserves the manual selection. Only the newest refresh can update the workbench cache, and ordinary reads join a pending refresh.
+- The dependency analyzer reads up to four uncached source files at a time and builds the graph in workspace order. This reduced cold-scan time for 1,000 files in the default Windows temp directory.
+- Global builds preserve the previous DiffAtlas workspace copy outside plugin discovery and report unrecognized name collisions. Checkpoint lists and workbench results use the same workspace path format. Missing-checkpoint preview errors now follow the selected UI language.
+- The global sidebar and conversation side pane open the same workbench. A single workspace advertised by the host opens automatically. When the target is unclear, select a recent folder or enter an absolute directory path.
+- Global startup skips the launch directory and previously used projects. Invalid selections report an error. Workspace switches keep file and checkpoint data scoped to the selected directory.
+- Build and audit support staging outside workspace plugin discovery for global installations. Snapshot tests compile into temporary storage to preserve the release bundles.
+- The manifest audit follows the fields documented by the installed host. The npm package retains license, keyword and contact metadata.
+- A reused global view labels the manually selected workspace. This local upgrade copied the existing data to the host-provided directory and preserved all 50 checkpoints.
+- Scope and cross-module warnings now follow the workbench language immediately, including notices already on screen. Git scan, dynamic dependency, file preview and rollback notices also follow the selected language. Paths, error codes and external diagnostics are preserved.
+- The button beside the workspace path is now labeled "Load workspace" instead of "Open folder", so it no longer suggests opening the system file manager. Submitting the workspace already on screen (ignoring separator, case and trailing-slash differences) keeps the panel and forces an in-place refresh instead of clearing it first.
+
+### 本地验证 / Local verification
+
+1. 上一轮冷扫描优化在官方 Node.js 20.20.2、22.23.5 的 Windows x64（默认 C 盘临时目录）及 WSL2 Ubuntu 24.04.3 x64 环境各通过类型检查、51 项测试和 15 项自检。The cold-scan optimization passed type checking, 51 tests and 15 audit checks on both runtimes and platforms in that round.
+2. Windows 和 Linux 两个 Node.js 版本各通过 13 项独立 MCP 协议检查，覆盖全局入口、工作区路径及失效检查点错误。两个压缩包与全局安装目录的 27 个文件逐个匹配。Thirteen stdio checks passed per platform and runtime. Both archives matched all 27 installed files.
+3. 在 Windows 的 Antigravity 2.36.0 实测冷启动、全局入口、其他项目会话的侧面板、手动切换、无效目录恢复和历史快照读取。Verified both desktop entrypoints, manual selection, recovery from an invalid path and access to the existing checkpoints. The official agy CLI was unavailable locally.
+4. 在反重力全局面板实测同一条改动范围提醒和已显示的目录错误提示，均可中文 → English → 中文往返切换。Both visible notices switched languages in place in the desktop host.
+5. 在 Windows Antigravity 2.36.0 重新加载全局插件，实际预览已失效的临时检查点，提示可中文 → English → 中文往返切换。工作区旧镜像的 27 个文件完整保留，原项目仍显示 50 个恢复点。Verified the missing-checkpoint message in both languages in the desktop host. All 27 files from the retired mirror and the original project's 50 checkpoints were preserved.
+6. Windows 默认 C 盘临时目录的千文件冷扫描此前在 Node 20 / 22 下分别用时 3.57 / 3.14 秒。修复后各用 5 个新建工作区复测，冷扫描分别为 1.40–1.64 秒和 1.40–1.56 秒，修改一个文件后的重扫为 247–278 毫秒，均达到原门槛（冷扫描 2.50 秒，增量 350 毫秒）。Across five fresh workspaces per runtime, cold scans took 1.40–1.64 s on Node 20 and 1.40–1.56 s on Node 22. Single-file edits rescanned within 278 ms.
+7. Linux 验证覆盖构建、测试和协议自检。Linux Antigravity 桌面、macOS 实机及官方 agy CLI 均未实测。Linux coverage includes the build, tests and protocol audit. The Linux desktop host, macOS and the official agy CLI were untested.
+8. Windows Antigravity 2.36.0 从全局侧栏打开 C 盘千文件工作区，冷加载的服务端总耗时为 2.01 秒，面板显示 1000 个代码文件、799 条依赖边。The Windows host reported 1,000 indexed files, 799 dependency edges and 2.01 s of server time on a global workbench cache miss.
+9. 使用全局安装包的 HTML、真实 MCP 服务和 SDK AppBridge 在浏览器验证 A/B 目录切换、全局空参复用、宿主与手选响应交错。新增两项缓存回归测试，覆盖旧扫描最后完成以及刷新期间有普通读取的情况。Browser checks exercised the installed workbench through the SDK bridge. Regression tests cover out-of-order scan completion and reads during a refresh.
+10. 本次工作区及刷新修复在 Windows x64 和 WSL2 Ubuntu 24.04.3 x64 上使用 Node.js 20.20.2、22.23.5 各通过 53 项测试和 15 项自检。The workspace and refresh fixes passed all 53 tests and 15 audit checks in each of the four platform/runtime combinations.
+
 ## [0.1.0] - 2026-11-27
 
 ### 中文更新说明（首个 GitHub 正式版 · 面向 Google Antigravity `agy` 生态）

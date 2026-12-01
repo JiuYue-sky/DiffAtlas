@@ -99,6 +99,7 @@ interface CachedFileParse {
 }
 
 const MAX_PARSABLE_CODE_FILE_BYTES = 1024 * 1024; // 1 MiB safety limit per source file
+const SOURCE_READ_BATCH_SIZE = 4;
 const MAX_PARSE_CACHE_ENTRIES = 10_000;
 
 function normalizeStemForTestMatch(relPosix: string): string {
@@ -246,106 +247,112 @@ export class ImpactAnalyzer {
     const allResolvedEdges: ParsedImportRecord[] = [];
     const unresolvedByFile = new Map<string, ParsedImportRecord[]>();
 
-    let totalIndexedCodeFiles = 0;
     const cachePrefix = `${guard.workspaceRoot}::`;
-
-    for (const node of wsSummary.files) {
-      if (!isAnalyzableCodeLanguage(node.language)) {
-        continue;
-      }
-      if (node.gitStatus === 'deleted') continue;
-      if (node.sizeBytes > MAX_PARSABLE_CODE_FILE_BYTES) continue;
-
-      totalIndexedCodeFiles++;
-      const absPath = path.join(guard.workspaceRoot, node.relativePath);
-      const fileMtimeMs = node.mtimeMs;
-      const fileSize = node.sizeBytes;
-
+    const filesToIndex = wsSummary.files.filter(
+      (node) =>
+        isAnalyzableCodeLanguage(node.language) &&
+        node.gitStatus !== 'deleted' &&
+        node.sizeBytes <= MAX_PARSABLE_CODE_FILE_BYTES,
+    );
+    const loadSource = async (node: WorkspaceFileNode) => {
       const cacheKey = `${cachePrefix}${node.relativePath}`;
       const cached = this.fileParseCache.get(cacheKey);
-      let parsed: ParsedImportRecord[];
-
       if (
         cached &&
         cached.topologyHash === topologyHash &&
-        fileMtimeMs > 0 &&
-        cached.mtimeMs === fileMtimeMs &&
-        cached.size === fileSize
+        node.mtimeMs > 0 &&
+        cached.mtimeMs === node.mtimeMs &&
+        cached.size === node.sizeBytes
       ) {
-        parsed = cached.imports;
-      } else {
-        let srcText: string;
-        try {
-          srcText = fs.readFileSync(absPath, 'utf8').replace(/^\uFEFF/, '');
-        } catch {
-          continue;
-        }
-        switch (node.language) {
-          case 'python':
-            parsed = parsePythonImports(node.relativePath, srcText, pyFileSet, pyBasenameIndex);
-            break;
-          case 'sfc':
-            parsed = parseSfcImports(
-              node.relativePath,
-              srcText,
-              allFileSet,
-              resolveTsConfigForFile(node.relativePath),
-              caseInsensitiveFileMap,
-            );
-            break;
-          case 'go':
-            parsed = goIndex ? parseGoImports(node.relativePath, srcText, goIndex) : [];
-            break;
-          case 'rust':
-            parsed = rustIndex ? parseRustImports(node.relativePath, srcText, rustIndex) : [];
-            break;
-          case 'cpp':
-            parsed = cppIncludeRoots
-              ? parseCppImports(node.relativePath, srcText, allFileSet, cppIncludeRoots, caseInsensitiveFileMap)
-              : [];
-            break;
-          case 'java':
-          case 'kotlin':
-            parsed = jvmIndex
-              ? parseJvmImports(node.relativePath, srcText, node.language, node.isTestFile, jvmIndex)
-              : [];
-            break;
-          case 'csharp':
-            parsed = csIndex ? parseCSharpImports(node.relativePath, srcText, csIndex) : [];
-            break;
-          default:
-            parsed = parseTsJsImports(
-              node.relativePath,
-              srcText,
-              allFileSet,
-              resolveTsConfigForFile(node.relativePath),
-              caseInsensitiveFileMap,
-            );
-            break;
-        }
-        if (this.fileParseCache.size >= MAX_PARSE_CACHE_ENTRIES) {
-          const oldestKey = this.fileParseCache.keys().next().value;
-          if (oldestKey) this.fileParseCache.delete(oldestKey);
-        }
-        this.fileParseCache.set(cacheKey, {
-          mtimeMs: fileMtimeMs,
-          size: fileSize,
-          topologyHash,
-          imports: parsed,
-        });
+        return { node, cacheKey, imports: cached.imports };
       }
+      try {
+        const text = await fs.promises.readFile(path.join(guard.workspaceRoot, node.relativePath), 'utf8');
+        return { node, cacheKey, text };
+      } catch {
+        // A file may disappear between the workspace listing and the read.
+        return null;
+      }
+    };
 
-      forwardEdges.set(node.relativePath, parsed);
-      for (const edge of parsed) {
-        if (edge.targetFile && edge.targetFile !== edge.sourceFile) {
-          allResolvedEdges.push(edge);
-          const rev = reverseEdges.get(edge.targetFile) ?? [];
-          rev.push(edge);
-          reverseEdges.set(edge.targetFile, rev);
-        } else if (!edge.targetFile) {
-          const list = unresolvedByFile.get(edge.sourceFile) ?? [];
-          list.push(edge);
-          unresolvedByFile.set(edge.sourceFile, list);
+    for (let start = 0; start < filesToIndex.length; start += SOURCE_READ_BATCH_SIZE) {
+      const batch = filesToIndex.slice(start, start + SOURCE_READ_BATCH_SIZE);
+      // Overlap disk reads, then update the graph and its cache in workspace order.
+      for (const source of await Promise.all(batch.map(loadSource))) {
+        if (!source) continue;
+        const { node, cacheKey } = source;
+        let parsed: ParsedImportRecord[];
+        if (source.imports !== undefined) {
+          parsed = source.imports;
+        } else {
+          const srcText = source.text.replace(/^\uFEFF/, '');
+          switch (node.language) {
+            case 'python':
+              parsed = parsePythonImports(node.relativePath, srcText, pyFileSet, pyBasenameIndex);
+              break;
+            case 'sfc':
+              parsed = parseSfcImports(
+                node.relativePath,
+                srcText,
+                allFileSet,
+                resolveTsConfigForFile(node.relativePath),
+                caseInsensitiveFileMap,
+              );
+              break;
+            case 'go':
+              parsed = goIndex ? parseGoImports(node.relativePath, srcText, goIndex) : [];
+              break;
+            case 'rust':
+              parsed = rustIndex ? parseRustImports(node.relativePath, srcText, rustIndex) : [];
+              break;
+            case 'cpp':
+              parsed = cppIncludeRoots
+                ? parseCppImports(node.relativePath, srcText, allFileSet, cppIncludeRoots, caseInsensitiveFileMap)
+                : [];
+              break;
+            case 'java':
+            case 'kotlin':
+              parsed = jvmIndex
+                ? parseJvmImports(node.relativePath, srcText, node.language, node.isTestFile, jvmIndex)
+                : [];
+              break;
+            case 'csharp':
+              parsed = csIndex ? parseCSharpImports(node.relativePath, srcText, csIndex) : [];
+              break;
+            default:
+              parsed = parseTsJsImports(
+                node.relativePath,
+                srcText,
+                allFileSet,
+                resolveTsConfigForFile(node.relativePath),
+                caseInsensitiveFileMap,
+              );
+              break;
+          }
+          if (this.fileParseCache.size >= MAX_PARSE_CACHE_ENTRIES) {
+            const oldestKey = this.fileParseCache.keys().next().value;
+            if (oldestKey) this.fileParseCache.delete(oldestKey);
+          }
+          this.fileParseCache.set(cacheKey, {
+            mtimeMs: node.mtimeMs,
+            size: node.sizeBytes,
+            topologyHash,
+            imports: parsed,
+          });
+        }
+
+        forwardEdges.set(node.relativePath, parsed);
+        for (const edge of parsed) {
+          if (edge.targetFile && edge.targetFile !== edge.sourceFile) {
+            allResolvedEdges.push(edge);
+            const rev = reverseEdges.get(edge.targetFile) ?? [];
+            rev.push(edge);
+            reverseEdges.set(edge.targetFile, rev);
+          } else if (!edge.targetFile) {
+            const list = unresolvedByFile.get(edge.sourceFile) ?? [];
+            list.push(edge);
+            unresolvedByFile.set(edge.sourceFile, list);
+          }
         }
       }
     }
@@ -661,7 +668,7 @@ export class ImpactAnalyzer {
       hasInitialCommit: wsSummary.hasInitialCommit,
       branchName: wsSummary.branchName,
       scanDurationMs,
-      totalIndexedCodeFiles,
+      totalIndexedCodeFiles: filesToIndex.length,
       totalGraphEdges: allResolvedEdges.length,
       seedSource,
       changedFiles,

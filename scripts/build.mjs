@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build as esbuild } from 'esbuild';
 import { build as viteBuild } from 'vite';
+import { getPluginStageDir, handleOldWorkspaceMirror } from './plugin-stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -43,8 +44,8 @@ async function main() {
     minify: true,
   });
 
-  console.log('[DiffAtlas Build] 4/4 Staging workspace-isolated plugin to .agents/plugins/diffatlas/...');
-  const stageDir = path.join(rootDir, '.agents', 'plugins', 'diffatlas');
+  const stageDir = getPluginStageDir(rootDir, process.argv.includes('--global-stage'));
+  console.log(`[DiffAtlas Build] 4/4 Staging plugin to ${path.relative(rootDir, stageDir)}...`);
   fs.mkdirSync(stageDir, { recursive: true });
 
   const rootFilesToCopy = [
@@ -82,13 +83,13 @@ async function main() {
   if (fs.existsSync(stageDist)) {
     fs.rmSync(stageDist, { recursive: true, force: true });
   }
-  for (const sub of ['ui', 'server', 'hooks']) {
-    const srcSub = path.join(rootDir, 'dist', sub);
-    const dstSub = path.join(stageDist, sub);
-    if (fs.existsSync(srcSub)) {
-      fs.cpSync(srcSub, dstSub, { recursive: true });
-    }
+  for (const rel of ['ui/app.html', 'server/index.mjs', 'hooks/lifecycle-hook.cjs']) {
+    const dst = path.join(stageDist, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.join(rootDir, 'dist', rel), dst);
   }
+
+  handleOldWorkspaceMirror(rootDir, stageDir, true);
 
   const uiHtmlSize = fs.statSync(path.join(rootDir, 'dist/ui/app.html')).size;
   const hookSize = fs.statSync(path.join(rootDir, 'dist/hooks/lifecycle-hook.cjs')).size;

@@ -8,7 +8,8 @@ import type { CheckpointRecord, RollbackExecutionResult, RollbackPreviewResult }
 import { DIFFATLAS_IDENTITY } from '../shared/identity.js';
 import { FileTreeView } from './components/FileTreeView.js';
 import { ImpactGraphSvg } from './components/ImpactGraphSvg.js';
-import { getUiStrings } from './i18n.js';
+import { getUiStrings, type UiStrings } from './i18n.js';
+import { isSameWorkspacePath } from './workspace-path.js';
 
 interface ServerTimingMetrics {
   resolveWsMs: number;
@@ -21,10 +22,12 @@ interface ServerTimingMetrics {
 
 interface WorkbenchStructuredData extends Record<string, unknown> {
   serverVersion?: string;
+  workspaceRoot?: string | null;
   workspace?: WorkspaceSnapshotSummary | null;
   impact?: DiffImpactReport | null;
   checkpoints?: CheckpointRecord[];
   recentWorkspaces?: RecentTargetRecord[];
+  hostWorkspacePaths?: string[];
   preferences?: PersistedUiPreferences;
   workspaceTruncated?: boolean;
   _truncatedForTrajectory?: boolean;
@@ -54,8 +57,22 @@ function formatClockTime(isoOrDate?: string | Date): string {
   return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function workspaceRootOf(data: WorkbenchStructuredData | null): string | null {
+  return data?.workspace?.workspaceRoot ?? data?.impact?.workspaceRoot ?? data?.workspaceRoot ?? null;
+}
+
+function workspaceChoices(data: WorkbenchStructuredData | null): WorkbenchStructuredData {
+  return {
+    recentWorkspaces: data?.recentWorkspaces,
+    hostWorkspacePaths: data?.hostWorkspacePaths,
+    preferences: data?.preferences,
+  };
+}
+
 export function App(): React.ReactElement {
   const [workbench, setWorkbench] = useState<WorkbenchStructuredData | null>(null);
+  const [workspacePathInput, setWorkspacePathInput] = useState('');
+  const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [locale, setLocale] = useState<PluginUiLocale>('en');
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('impact');
   const [filterQuery, setFilterQuery] = useState<string>('');
@@ -64,9 +81,12 @@ export function App(): React.ReactElement {
   const [hasAttachedContext, setHasAttachedContext] = useState<boolean>(false);
   const [selectedGraphNodeId, setSelectedGraphNodeId] = useState<string | null>(null);
   const [simulatedTarget, setSimulatedTarget] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<Record<PluginUiLocale, string> | null>(null);
+  const showStatus = useCallback((format: (strings: UiStrings) => string) => {
+    setStatusBanner({ en: format(getUiStrings('en')), 'zh-CN': format(getUiStrings('zh-CN')) });
+  }, []);
   const [lastSyncedClock, setLastSyncedClock] = useState<{ kind: 'sync' | 'sim'; clock: string } | null>(null);
-  const [inlinePreview, setInlinePreview] = useState<{ path: string; content: string } | null>(null);
+  const [inlinePreview, setInlinePreview] = useState<{ path: string; content: string; raw?: boolean } | null>(null);
   const [previewRatio, setPreviewRatio] = useState<number>(DEFAULT_PREVIEW_RATIO);
   const [isResizingPreview, setIsResizingPreview] = useState<boolean>(false);
   const splitBodyRef = useRef<HTMLDivElement | null>(null);
@@ -78,52 +98,75 @@ export function App(): React.ReactElement {
   const restoredPrefsRef = useRef<boolean>(false);
   const refreshSeqRef = useRef<number>(0);
   const lastWorkspaceRootRef = useRef<string | null>(null);
-  const workspaceCacheRef = useRef<Map<string, WorkbenchStructuredData>>(new Map());
+  const workspaceGenerationRef = useRef(0);
+  const chosenWorkspaceRef = useRef<string | null>(null);
+  const choosingWorkspaceRef = useRef(false);
+  const hostInputRef = useRef<'explicit' | 'implicit' | 'superseded' | null>(null);
   const mountTimeRef = useRef<number>(performance.now());
   const [uiConnectMs, setUiConnectMs] = useState<number | null>(null);
   const [firstDataMs, setFirstDataMs] = useState<number | null>(null);
 
   const t = useMemo(() => getUiStrings(locale), [locale]);
 
-  const resetTransientSelectionIfWorkspaceChanged = useCallback((nextWsRoot: string | null | undefined) => {
-    if (!nextWsRoot) return;
-    if (lastWorkspaceRootRef.current && lastWorkspaceRootRef.current !== nextWsRoot) {
+  const resetTransientSelectionIfWorkspaceChanged = useCallback((nextWsRoot: string | null) => {
+    if (lastWorkspaceRootRef.current !== nextWsRoot) {
+      workspaceGenerationRef.current++;
       setSelectedPaths(new Set());
       setSelectedGraphNodeId(null);
       setSimulatedTarget(null);
       setInlinePreview(null);
       setRollbackPreview(null);
+      setAllowConflictOverride(false);
+      setLastSyncedClock(null);
+      setStatusBanner(null);
+      setBusyAction(false);
     }
     lastWorkspaceRootRef.current = nextWsRoot;
-  }, []);
-
-  const cacheWorkspacePayload = useCallback((payload: WorkbenchStructuredData) => {
-    const wsKey = payload.workspace?.workspaceRoot ?? payload.impact?.workspaceRoot;
-    if (wsKey) {
-      workspaceCacheRef.current.set(wsKey, payload);
-    }
   }, []);
 
   const shell = usePluginShell<WorkbenchStructuredData>({
     appName: DIFFATLAS_IDENTITY.displayName,
     appVersion: DIFFATLAS_IDENTITY.version,
+    onToolInput: (args) => {
+      hostInputRef.current = typeof args.workspacePath === 'string' && args.workspacePath.trim() ? 'explicit' : 'implicit';
+    },
     onStructuredResult: (data) => {
+      const input = hostInputRef.current;
+      hostInputRef.current = null;
       if (data && ('workspace' in data || 'impact' in data || 'checkpoints' in data || '_truncatedForTrajectory' in data)) {
-        const incomingRoot = data.workspace?.workspaceRoot ?? data.impact?.workspaceRoot;
+        const incomingRoot = workspaceRootOf(data);
+        if (input === 'superseded') return;
+        const followHost = incomingRoot && (input === 'explicit' ||
+          (shell.capabilities.isConversationSurface && (input === 'implicit' || !choosingWorkspaceRef.current)));
+        if (followHost) {
+          if (chosenWorkspaceRef.current !== incomingRoot) {
+            chosenWorkspaceRef.current = null;
+            if (lastWorkspaceRootRef.current !== incomingRoot) setWorkspacePathInput(incomingRoot);
+          }
+          choosingWorkspaceRef.current = false;
+        } else if (choosingWorkspaceRef.current || (chosenWorkspaceRef.current && incomingRoot !== chosenWorkspaceRef.current)) {
+          return;
+        }
+        // An entrypoint result supersedes any earlier bootstrap or hydration request.
+        refreshSeqRef.current++;
+        setBusyAction(false);
+        setLoadingWorkspace(false);
         resetTransientSelectionIfWorkspaceChanged(incomingRoot);
         setWorkbench((prev) => {
+          const sameWorkspace = incomingRoot && incomingRoot === workspaceRootOf(prev) ? prev : null;
           const merged: WorkbenchStructuredData = {
-            workspace: data.workspace !== undefined ? data.workspace : prev?.workspace ?? null,
-            impact: data.impact !== undefined ? data.impact : prev?.impact ?? null,
-            checkpoints: data.checkpoints ?? prev?.checkpoints ?? [],
+            ...data,
+            workspace: data.workspace !== undefined ? data.workspace : sameWorkspace?.workspace ?? null,
+            impact: data.impact !== undefined ? data.impact : sameWorkspace?.impact ?? null,
+            checkpoints: data.checkpoints ?? sameWorkspace?.checkpoints ?? [],
             recentWorkspaces: data.recentWorkspaces ?? prev?.recentWorkspaces ?? [],
+            hostWorkspacePaths: data.hostWorkspacePaths ?? prev?.hostWorkspacePaths ?? [],
             preferences: data.preferences ?? prev?.preferences,
             workspaceTruncated: Boolean(data.workspaceTruncated),
             _truncatedForTrajectory: Boolean(data._truncatedForTrajectory),
-            serverTiming: data.serverTiming ?? prev?.serverTiming,
+            serverTiming: data.serverTiming ?? sameWorkspace?.serverTiming,
             generatedAt: data.generatedAt ?? new Date().toISOString(),
           };
-          cacheWorkspacePayload(merged);
           return merged;
         });
         setFirstDataMs((prev) => prev ?? Math.round(performance.now() - mountTimeRef.current));
@@ -159,16 +202,9 @@ export function App(): React.ReactElement {
 
   const refreshState = useCallback(
     async (explicitWorkspace?: string, targetFiles?: string[], forceRefresh = false) => {
-      if (!shell.client) return;
+      if (!shell.client || !shell.capabilities.canCallServerTools) return;
       const reqSeq = ++refreshSeqRef.current;
-      // Instant optimistic render from in-memory cache when switching recent workspaces!
-      if (explicitWorkspace && (!targetFiles || targetFiles.length === 0)) {
-        const cached = workspaceCacheRef.current.get(explicitWorkspace);
-        if (cached) {
-          resetTransientSelectionIfWorkspaceChanged(explicitWorkspace);
-          setWorkbench(cached);
-        }
-      }
+      setLoadingWorkspace(true);
       setBusyAction(true);
       const res = await shell.client.callTool<WorkbenchStructuredData>('app_get_workbench_state', {
         ...(explicitWorkspace ? { workspacePath: explicitWorkspace } : {}),
@@ -177,27 +213,63 @@ export function App(): React.ReactElement {
       });
       // Discard out-of-order stale response if user switched workspace again while in flight
       if (reqSeq !== refreshSeqRef.current) return;
+      choosingWorkspaceRef.current = false;
       setBusyAction(false);
+      setLoadingWorkspace(false);
       if (res.ok && res.data) {
-        const nextRoot = res.data.workspace?.workspaceRoot ?? res.data.impact?.workspaceRoot;
+        const nextRoot = workspaceRootOf(res.data);
+        if (chosenWorkspaceRef.current && nextRoot) chosenWorkspaceRef.current = nextRoot;
         resetTransientSelectionIfWorkspaceChanged(nextRoot);
-        cacheWorkspacePayload(res.data);
-        setWorkbench(res.data);
+        const data = res.data;
+        setWorkbench((prev) => ({ ...data, hostWorkspacePaths: data.hostWorkspacePaths ?? prev?.hostWorkspacePaths }));
         setFirstDataMs((prev) => prev ?? Math.round(performance.now() - mountTimeRef.current));
         setLastSyncedClock({ kind: 'sync', clock: formatClockTime(res.data.generatedAt) });
       } else if (res.error) {
-        setStatusBanner(t.errRefreshFailed(res.error));
+        if (!lastWorkspaceRootRef.current) setWorkbench(workspaceChoices);
+        showStatus((strings) => strings.errRefreshFailed(res.error ?? ''));
       }
     },
-    [shell.client, cacheWorkspacePayload, resetTransientSelectionIfWorkspaceChanged, t],
+    [shell.client, shell.capabilities.canCallServerTools, resetTransientSelectionIfWorkspaceChanged, showStatus],
   );
+
+  const chooseWorkspace = (path: string) => {
+    if (!shell.client || !shell.capabilities.canCallServerTools) return;
+    if (hostInputRef.current !== null) hostInputRef.current = 'superseded';
+    const currentRoot = lastWorkspaceRootRef.current;
+    if (currentRoot && isSameWorkspacePath(path, currentRoot)) {
+      // Re-submitting the workspace already on screen: keep the panel and rescan in place.
+      chosenWorkspaceRef.current = currentRoot;
+      choosingWorkspaceRef.current = true;
+      setWorkspacePathInput(currentRoot);
+      setSimulatedTarget(null);
+      setStatusBanner(null);
+      void refreshState(currentRoot, undefined, true);
+      return;
+    }
+    chosenWorkspaceRef.current = path;
+    choosingWorkspaceRef.current = true;
+    resetTransientSelectionIfWorkspaceChanged(null);
+    setWorkspacePathInput(path);
+    setWorkbench(workspaceChoices);
+    setStatusBanner(null);
+    void refreshState(path);
+  };
+
+  const openEnteredPath = () => {
+    const path = workspacePathInput.trim();
+    if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path)) {
+      showStatus((strings) => strings.absolutePathRequired);
+      return;
+    }
+    chooseWorkspace(path);
+  };
 
   // Fast auto-bootstrap ONLY when no host `open_workbench` call is already delivering `toolresult`
   useEffect(() => {
-    if (!shell.isConnected || !shell.client) return;
+    if (!shell.isConnected || !shell.client || !shell.capabilities.canCallServerTools) return;
     if (!workbench && !shell.isToolRunning) {
       const timer = setTimeout(() => {
-        void refreshState(undefined, undefined, false);
+        if (!chosenWorkspaceRef.current) void refreshState();
       }, 120);
       return () => clearTimeout(timer);
     }
@@ -205,19 +277,23 @@ export function App(): React.ReactElement {
       const stamp = workbench.generatedAt ?? 'initial';
       if (lastHydratedStampRef.current !== stamp) {
         lastHydratedStampRef.current = stamp;
-        const wsRoot = workbench.workspace?.workspaceRoot ?? workbench.impact?.workspaceRoot;
-        void refreshState(wsRoot, undefined, false);
+        const wsRoot = workspaceRootOf(workbench) ?? undefined;
+        if (!choosingWorkspaceRef.current) void refreshState(wsRoot);
       }
     }
     return undefined;
-  }, [shell.isConnected, shell.client, shell.isToolRunning, workbench, refreshState]);
+  }, [shell.isConnected, shell.client, shell.capabilities.canCallServerTools, shell.isToolRunning, workbench, refreshState]);
 
   const workspace = workbench?.workspace ?? null;
   const impact = workbench?.impact ?? null;
   const checkpoints = workbench?.checkpoints ?? [];
-  const recentWorkspaces = workbench?.recentWorkspaces ?? [];
-  const activeWorkspaceRoot = workspace?.workspaceRoot ?? impact?.workspaceRoot ?? null;
-  const activeWorkspaceName = workspace?.workspaceName ?? impact?.workspaceName ?? t.loadingWorkspace;
+  const recentWorkspaces = (workbench?.recentWorkspaces ?? []).filter((item) => item.kind === 'workspace');
+  const hostWorkspaces = workbench?.hostWorkspacePaths ?? [];
+  const activeWorkspaceRoot = workspaceRootOf(workbench);
+  const awaitingWorkspace = loadingWorkspace && !shell.connectionError && !shell.toolError && !shell.cancelledReason &&
+    (!shell.isConnected || shell.isToolRunning || shell.capabilities.canCallServerTools);
+  const activeWorkspaceName = workspace?.workspaceName ?? impact?.workspaceName ?? activeWorkspaceRoot ??
+    (awaitingWorkspace ? t.loadingWorkspace : t.noWorkspace);
 
   const lastSyncedLabel = lastSyncedClock
     ? lastSyncedClock.kind === 'sim'
@@ -352,17 +428,20 @@ export function App(): React.ReactElement {
   };
 
   const openFileUriOrInline = async (relPath: string, fileUri: string) => {
+    const generation = workspaceGenerationRef.current;
     const res = await openNativeFileView(shell.rawApp, fileUri);
+    if (generation !== workspaceGenerationRef.current) return;
     if (res.openedNative) {
-      setStatusBanner(t.bannerOpenedFileView(relPath));
+      showStatus((strings) => strings.bannerOpenedFileView(relPath));
       return;
     }
-    setStatusBanner(res.detail ?? t.bannerInlineFallback(relPath));
+    showStatus((strings) => res.detail ? strings.notice(res.detail) : strings.bannerInlineFallback(relPath));
     if (shell.client && activeWorkspaceRoot) {
       const diffRes = await shell.client.callTool<{ relativePath: string; diffText: string }>('app_get_file_diff', {
         workspacePath: activeWorkspaceRoot,
         relativePath: relPath,
       });
+      if (generation !== workspaceGenerationRef.current) return;
       if (diffRes.ok && diffRes.data?.diffText) {
         setInlinePreview({ path: relPath, content: diffRes.data.diffText });
         return;
@@ -373,27 +452,30 @@ export function App(): React.ReactElement {
         encoding: 'utf8',
         maxTotalBytes: 128 * 1024,
       });
+      if (generation !== workspaceGenerationRef.current) return;
       if (chunkRes.ok && chunkRes.text !== undefined) {
-        setInlinePreview({ path: relPath, content: chunkRes.text });
+        setInlinePreview({ path: relPath, content: chunkRes.text, raw: true });
       }
     }
   };
 
   const handlePreviewDiffInline = async (relPath: string) => {
     if (!shell.client || !activeWorkspaceRoot) return;
+    const generation = workspaceGenerationRef.current;
     setBusyAction(true);
     const diffRes = await shell.client.callTool<{ relativePath: string; diffText: string }>('app_get_file_diff', {
       workspacePath: activeWorkspaceRoot,
       relativePath: relPath,
     });
+    if (generation !== workspaceGenerationRef.current) return;
     setBusyAction(false);
     if (diffRes.ok && diffRes.data) {
       setInlinePreview({
         path: relPath,
-        content: diffRes.data.diffText || t.noUnstagedDiff,
+        content: diffRes.data.diffText,
       });
     } else {
-      setStatusBanner(t.errDiffFailed(diffRes.error));
+      showStatus((strings) => strings.errDiffFailed(diffRes.error));
     }
   };
 
@@ -413,19 +495,21 @@ export function App(): React.ReactElement {
       setSelectedGraphNodeId(relPath);
       setActiveTab('impact');
       setLastSyncedClock({ kind: 'sim', clock: formatClockTime(res.data.generatedAt) });
-      setStatusBanner(t.bannerSimulated(relPath));
+      showStatus((strings) => strings.bannerSimulated(relPath));
     } else if (res.error) {
-      setStatusBanner(t.errSimFailed(res.error));
+      showStatus((strings) => strings.errSimFailed(res.error ?? ''));
     }
   };
 
   const handleAttachContextPaths = async (pathsToAttach: readonly string[]) => {
     if (!shell.rawApp || !shell.capabilities.canUpdateModelContext || !activeWorkspaceRoot) return;
+    const generation = workspaceGenerationRef.current;
     try {
       if (pathsToAttach.length === 0) {
         await shell.rawApp.updateModelContext({ content: [] });
+        if (generation !== workspaceGenerationRef.current) return;
         setHasAttachedContext(false);
-        setStatusBanner(t.bannerClearedContext);
+        showStatus((strings) => strings.bannerClearedContext);
         return;
       }
       const sanitizeCtxToken = (s: string, maxLen: number) =>
@@ -438,10 +522,12 @@ export function App(): React.ReactElement {
       await shell.rawApp.updateModelContext({
         content: [{ type: 'text', text: md }],
       });
+      if (generation !== workspaceGenerationRef.current) return;
       setHasAttachedContext(true);
-      setStatusBanner(t.bannerAttachedContext(pathsToAttach.length));
+      showStatus((strings) => strings.bannerAttachedContext(pathsToAttach.length));
     } catch (err) {
-      setStatusBanner(t.errAttachFailed(err instanceof Error ? err.message : String(err)));
+      if (generation !== workspaceGenerationRef.current) return;
+      showStatus((strings) => strings.errAttachFailed(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -474,6 +560,7 @@ export function App(): React.ReactElement {
 
   const handlePreviewRollback = async (checkpointId: string, onlyPaths?: string[]) => {
     if (!shell.client || !activeWorkspaceRoot) return;
+    const generation = workspaceGenerationRef.current;
     setBusyAction(true);
     setAllowConflictOverride(false);
     const res = await shell.client.callTool<RollbackPreviewResult>('app_preview_rollback', {
@@ -481,16 +568,18 @@ export function App(): React.ReactElement {
       checkpointId,
       ...(onlyPaths ? { onlyPaths } : {}),
     });
+    if (generation !== workspaceGenerationRef.current) return;
     setBusyAction(false);
     if (res.ok && res.data) {
       setRollbackPreview(res.data);
     } else {
-      setStatusBanner(t.errPreviewRollbackFailed(res.error));
+      showStatus((strings) => strings.errPreviewRollbackFailed(res.error));
     }
   };
 
   const handleConfirmRollback = async () => {
     if (!shell.client || !activeWorkspaceRoot || !rollbackPreview) return;
+    const generation = workspaceGenerationRef.current;
     setBusyAction(true);
     const res = await shell.client.callTool<RollbackExecutionResult>('app_restore_checkpoint', {
       workspacePath: activeWorkspaceRoot,
@@ -501,15 +590,17 @@ export function App(): React.ReactElement {
       allowOverwriteConflicts: allowConflictOverride,
       humanConfirmed: true,
     });
+    if (generation !== workspaceGenerationRef.current) return;
     setBusyAction(false);
     if (res.ok && res.data) {
-      setStatusBanner(res.data.message);
+      const { message } = res.data;
+      showStatus((strings) => strings.notice(message));
       if (res.data.status === 'RESTORED' || res.data.status === 'NOOP') {
         setRollbackPreview(null);
         await refreshState(activeWorkspaceRoot, undefined, true);
       }
     } else {
-      setStatusBanner(t.errRollbackFailed(res.error));
+      showStatus((strings) => strings.errRollbackFailed(res.error));
     }
   };
 
@@ -571,10 +662,10 @@ export function App(): React.ReactElement {
           <button
             type="button"
             className="da-btn"
-            disabled={!shell.client || busyAction}
+            disabled={!shell.client || !shell.capabilities.canCallServerTools || busyAction}
             onClick={() => {
               setSimulatedTarget(null);
-              void refreshState(activeWorkspaceRoot ?? undefined, undefined, true);
+              void refreshState(activeWorkspaceRoot ?? chosenWorkspaceRef.current ?? undefined, undefined, true);
             }}
           >
             {busyAction || shell.isToolRunning ? t.syncingBtn : t.refreshBtn}
@@ -586,7 +677,7 @@ export function App(): React.ReactElement {
         <div className="da-upper-pane">
       {statusBanner && (
         <div className="da-notice">
-          <span>{statusBanner}</span>
+          <span>{statusBanner[locale]}</span>
           <button type="button" className="da-btn" onClick={() => setStatusBanner(null)}>
             {t.dismissBtn}
           </button>
@@ -595,7 +686,7 @@ export function App(): React.ReactElement {
 
       {workspace?.gitWarning && (
         <div className="da-notice">
-          <span>{workspace.gitWarning}</span>
+          <span>{t.notice(workspace.gitWarning)}</span>
         </div>
       )}
 
@@ -605,19 +696,58 @@ export function App(): React.ReactElement {
         </div>
       )}
 
-      {impact?.scopeDriftWarning && <div className="da-drift-banner">{impact.scopeDriftWarning}</div>}
+      {impact?.scopeDriftWarning && <div className="da-drift-banner">{t.notice(impact.scopeDriftWarning)}</div>}
 
       {(shell.connectionError || shell.toolError) && (
         <div className="da-card" style={{ borderColor: 'var(--da-danger)' }}>
-          <strong>{t.bridgeErrorPrefix}</strong> {shell.connectionError ?? shell.toolError}
+          <strong>{t.bridgeErrorPrefix}</strong> {t.notice(shell.connectionError ?? shell.toolError ?? '')}
         </div>
       )}
+
+      <div className="da-card da-workspace-picker">
+        <div className="da-workspace-picker-row">
+          <label htmlFor="da-workspace-path">{t.workspacePathLabel}</label>
+          <input
+            id="da-workspace-path"
+            className="da-input da-mono"
+            value={workspacePathInput}
+            placeholder={t.absolutePathPlaceholder}
+            onChange={(event) => setWorkspacePathInput(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) openEnteredPath(); }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button type="button" onClick={openEnteredPath} className="da-btn da-btn-primary" disabled={!shell.capabilities.canCallServerTools || !workspacePathInput.trim()}>
+            {t.openWorkspace}
+          </button>
+        </div>
+        {hostWorkspaces.length > 0 && (
+          <div className="da-workspace-picker-row">
+            <span>{t.hostWorkspacesLabel}</span>
+            {hostWorkspaces.map((path) => (
+              <button type="button" className="da-btn" key={path} disabled={!shell.capabilities.canCallServerTools} onClick={() => chooseWorkspace(path)}>
+                {path}
+              </button>
+            ))}
+          </div>
+        )}
+        {recentWorkspaces.length > 0 && (
+          <div className="da-workspace-picker-row">
+            <span>{t.recentWorkspacesLabel}</span>
+            {recentWorkspaces.map((rw) => (
+              <button type="button" className="da-btn" key={rw.path} title={rw.path} disabled={!shell.capabilities.canCallServerTools} onClick={() => chooseWorkspace(rw.path)}>
+                {rw.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Summary KPI Grid */}
       <div className="da-meta-grid">
         <div className="da-stat">
-          <div className="da-stat-label">{t.kpiWorkspace}</div>
-          <div className="da-stat-val da-mono">{activeWorkspaceName}</div>
+          <div className="da-stat-label">{chosenWorkspaceRef.current && activeWorkspaceRoot ? t.manuallySelectedWorkspace : t.kpiWorkspace}</div>
+          <div className="da-stat-val da-mono" title={activeWorkspaceRoot ?? undefined}>{activeWorkspaceName}</div>
         </div>
         <div className="da-stat">
           <div className="da-stat-label">{t.kpiBlastRadius}</div>
@@ -641,31 +771,12 @@ export function App(): React.ReactElement {
         </div>
       </div>
 
-      {recentWorkspaces.length > 1 && (
-        <div className="da-card" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>{t.recentWorkspacesLabel}</span>
-          {recentWorkspaces.map((rw) => (
-            <button
-              key={rw.path}
-              type="button"
-              className="da-btn"
-              onClick={() => {
-                setSimulatedTarget(null);
-                setSelectedPaths(new Set());
-                setSelectedGraphNodeId(null);
-                setInlinePreview(null);
-                setRollbackPreview(null);
-                void refreshState(rw.path);
-              }}
-            >
-              {rw.label}
-            </button>
-          ))}
-        </div>
+      {!activeWorkspaceRoot && activeTab !== 'diagnostics' && (
+        <div className="da-card da-empty-graph" role="status">{awaitingWorkspace ? t.loadingWorkspace : t.chooseWorkspaceHint}</div>
       )}
 
       {/* TAB 1: DETERMINISTIC IMPACT GRAPH & EVIDENCE CHAIN */}
-      {activeTab === 'impact' && (
+      {activeWorkspaceRoot && activeTab === 'impact' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="da-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -770,7 +881,7 @@ export function App(): React.ReactElement {
                       <div key={`${edge.from}:${edge.line}:${i}`} className="da-evidence-row">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span className={edge.confidence === 'high' ? 'da-badge da-badge-ok' : 'da-badge da-badge-warn'}>
-                            {edge.confidence.toUpperCase()} · {edge.kind}
+                            {t.notice(edge.confidence.toUpperCase())} · {t.notice(edge.kind)}
                           </span>
                           <span className="da-mono">
                             {edge.from}:{edge.line} → {edge.to}
@@ -801,7 +912,7 @@ export function App(): React.ReactElement {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span className={tEntry.confidence === 'high' ? 'da-badge da-badge-ok' : 'da-badge da-badge-warn'}>
-                          {tEntry.confidence} · {tEntry.reason}
+                          {t.notice(tEntry.confidence)} · {t.notice(tEntry.reason)}
                         </span>
                         <span className="da-mono" style={{ fontWeight: 600 }}>
                           {tEntry.testFile}
@@ -809,7 +920,7 @@ export function App(): React.ReactElement {
                       </div>
                       {tEntry.evidence && (
                         <span className="da-mono" style={{ color: 'var(--da-text-tertiary)' }}>
-                          {tEntry.evidence}
+                          {tEntry.reason === 'naming_convention' || tEntry.evidence === 'Modified test file directly' ? t.notice(tEntry.evidence) : tEntry.evidence}
                         </span>
                       )}
                     </div>
@@ -834,12 +945,12 @@ export function App(): React.ReactElement {
                 {impact.lowConfidenceWarnings.map((w, idx) => (
                   <div key={`${w.sourceFile}:${w.line}:${idx}`} className="da-evidence-row">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span className="da-badge da-badge-warn">{w.kind}</span>
+                      <span className="da-badge da-badge-warn">{t.notice(w.kind)}</span>
                       <span className="da-mono">
                         {w.sourceFile}:{w.line}
                       </span>
                     </div>
-                    <span style={{ fontSize: 11.5, color: 'var(--da-text-secondary)' }}>{w.note}</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--da-text-secondary)' }}>{t.notice(w.note)}</span>
                   </div>
                 ))}
               </div>
@@ -849,7 +960,7 @@ export function App(): React.ReactElement {
       )}
 
       {/* TAB 2: WORKSPACE FILE TREE & CONTEXT SELECTOR */}
-      {activeTab === 'files' && (
+      {activeWorkspaceRoot && activeTab === 'files' && (
         <div className="da-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <input
@@ -902,7 +1013,7 @@ export function App(): React.ReactElement {
       )}
 
       {/* TAB 3: AGENT TIME MACHINE (HUMAN-ONLY ROLLBACK) */}
-      {activeTab === 'timemachine' && (
+      {activeWorkspaceRoot && activeTab === 'timemachine' && (
         <div className="da-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ fontSize: 12, color: 'var(--da-text-secondary)' }}>
             {t.timeMachineIntro}
@@ -937,7 +1048,7 @@ export function App(): React.ReactElement {
                       </span>
                       <span className="da-mono">{fp.relativePath}</span>
                     </div>
-                    <span style={{ fontSize: 11, color: 'var(--da-text-secondary)' }}>{fp.reason}</span>
+                    <span style={{ fontSize: 11, color: 'var(--da-text-secondary)' }}>{t.notice(fp.reason)}</span>
                   </div>
                 ))}
               </div>
@@ -1111,7 +1222,7 @@ export function App(): React.ReactElement {
                   </button>
                 </div>
               </div>
-              <pre className="da-diff-box da-diff-box-fill">{inlinePreview.content}</pre>
+              <pre className="da-diff-box da-diff-box-fill">{inlinePreview.raw ? inlinePreview.content : t.diffPreview(inlinePreview.content) || t.noUnstagedDiff}</pre>
             </div>
           </>
         )}

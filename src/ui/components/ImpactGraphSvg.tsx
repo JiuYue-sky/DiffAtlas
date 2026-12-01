@@ -227,7 +227,7 @@ export function ImpactGraphSvg({
               opacity={dimmed ? 0.25 : 0.92}
               markerEnd={isLow ? 'url(#da-arrow-low)' : 'url(#da-arrow-high)'}
             >
-              <title>{`${edge.from}:${edge.line} imports ${edge.to} (${edge.confidence} · ${edge.kind})`}</title>
+              <title>{strings.edgeTitle(`${edge.from}:${edge.line}`, edge.to, edge.confidence, edge.kind)}</title>
             </path>
           );
         })}

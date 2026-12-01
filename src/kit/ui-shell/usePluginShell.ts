@@ -11,6 +11,7 @@ import {
 export interface UsePluginShellOptions<TStructured> {
   appName: string;
   appVersion: string;
+  onToolInput?: (args: Record<string, unknown>) => void;
   onStructuredResult?: (structured: TStructured) => void;
 }
 
@@ -50,8 +51,8 @@ export function usePluginShell<TStructured extends Record<string, unknown>>(
   const [cancelledReason, setCancelledReason] = useState<string | null>(null);
   const [toolError, setToolError] = useState<string | null>(null);
 
-  const callbackRef = useRef(options.onStructuredResult);
-  callbackRef.current = options.onStructuredResult;
+  const callbacks = useRef(options);
+  callbacks.current = options;
 
   const { app, isConnected, error } = useApp({
     appInfo: {
@@ -64,7 +65,9 @@ export function usePluginShell<TStructured extends Record<string, unknown>>(
         setIsToolRunning(true);
         setCancelledReason(null);
         setToolError(null);
-        setToolInputArgs((params.arguments ?? {}) as Record<string, unknown>);
+        const args = (params.arguments ?? {}) as Record<string, unknown>;
+        setToolInputArgs(args);
+        callbacks.current.onToolInput?.(args);
       });
 
       createdApp.addEventListener('toolresult', (params) => {
@@ -79,7 +82,7 @@ export function usePluginShell<TStructured extends Record<string, unknown>>(
         if (params.structuredContent) {
           const typed = params.structuredContent as TStructured;
           setLatestResult(typed);
-          callbackRef.current?.(typed);
+          callbacks.current.onStructuredResult?.(typed);
         }
       });
 

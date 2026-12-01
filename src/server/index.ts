@@ -4,7 +4,6 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { McpPluginShell } from '../kit/mcp-shell.js';
 import { PathGuard, fromFileUri, toPosixPath } from '../kit/path-guard.js';
-import { withTimeoutCircuitBreaker } from '../kit/process-guard.js';
 import { getSingleFileUnifiedDiff, inspectWorkspaceFiles } from '../core/git-workspace.js';
 import { ImpactAnalyzer, formatImpactReportMarkdown } from '../core/impact-analyzer.js';
 import { SnapshotEngine } from '../core/snapshot-engine.js';
@@ -49,77 +48,60 @@ export function createDiffAtlasServer(options?: {
   const snapshotEngine = new SnapshotEngine(shell.paths.dataDir, shell.paths.auditLogPath);
   const impactAnalyzer = new ImpactAnalyzer();
 
-  let cachedHostRoot: { value: string | null; expiresAt: number } | null = null;
   const inFlightScans = new Map<string, Promise<ComputedWorkspaceBundle>>();
   const warmScanCache = new Map<string, ComputedWorkspaceBundle>();
   const WARM_CACHE_TTL_MS = 2_500;
 
-  const queryHostWorkspaceRoot = async (): Promise<string | null> => {
-    if (cachedHostRoot && Date.now() < cachedHostRoot.expiresAt) {
-      return cachedHostRoot.value;
-    }
+  const workspaceInstallRoot = detectWorkspaceFromPluginRoot(shell.paths.pluginRoot);
+  const isGlobalInstall = /(?:^|\/)\.gemini\/config\/plugins\/[^/]+\/?$/i.test(toPosixPath(shell.paths.pluginRoot));
+  const injectedPluginRoot = (options?.env ?? process.env).PLUGIN_ROOT;
+  const hostLaunchedPlugin = isGlobalInstall || Boolean(injectedPluginRoot && isSameDirectory(injectedPluginRoot, shell.paths.pluginRoot));
+
+  const queryHostWorkspacePaths = async (): Promise<string[]> => {
+    if (!shell.server.server.getClientCapabilities()?.roots) return [];
+    const paths: string[] = [];
     try {
-      const clientCaps = shell.server.server.getClientCapabilities();
-      // Do NOT cache `null` before MCP `initialize` has negotiated client capabilities!
-      if (!clientCaps) return null;
-      if (!clientCaps.roots) {
-        cachedHostRoot = { value: null, expiresAt: Date.now() + 60_000 };
-        return null;
-      }
-      const rootsRes = await withTimeoutCircuitBreaker('mcp_list_roots', 250, async () =>
-        await shell.server.server.listRoots(),
-      );
-      for (const root of rootsRes.roots ?? []) {
-        const fsPath = fromFileUri(root.uri);
-        if (fsPath && fs.existsSync(fsPath) && fs.statSync(fsPath).isDirectory()) {
-          cachedHostRoot = { value: fsPath, expiresAt: Date.now() + 60_000 };
-          return fsPath;
+      const { roots } = await shell.server.server.listRoots(undefined, { timeout: 500 });
+      for (const { uri } of roots) {
+        const candidate = fromFileUri(uri);
+        if (!candidate) continue;
+        try {
+          const { workspaceRoot } = new PathGuard(candidate);
+          if (!paths.some((p) => isSameDirectory(p, workspaceRoot))) paths.push(workspaceRoot);
+        } catch {
+          // A stale or inaccessible root does not invalidate its siblings.
         }
       }
     } catch {
-      // Host does not support roots/list or timed out — fall through cleanly
+      // A client can advertise roots but omit, reject or time out on this request.
     }
-    cachedHostRoot = { value: null, expiresAt: Date.now() + 60_000 };
-    return null;
+    return paths;
   };
 
-  const resolveActiveWorkspace = async (explicitWorkspace?: string): Promise<string | null> => {
-    const tryCommitCandidate = (candidate: string | null | undefined): string | null => {
-      if (!candidate || candidate.trim().length === 0) return null;
-      try {
-        const guard = new PathGuard(candidate.trim());
-        shell.stateStore.recordRecentTarget(guard.workspaceRoot, 'workspace');
-        return guard.workspaceRoot;
-      } catch {
-        return null;
+  const resolveActiveWorkspace = async (explicitWorkspace?: string) => {
+    const hostWorkspacePaths = explicitWorkspace === undefined ? await queryHostWorkspacePaths() : [];
+    let candidate: string | null;
+    if (explicitWorkspace !== undefined) {
+      candidate = fromFileUri(explicitWorkspace.trim()) ?? explicitWorkspace.trim();
+      if (hostLaunchedPlugin && !path.isAbsolute(candidate)) {
+        throw new Error('Select a workspace using its absolute directory path.');
       }
-    };
-
-    // 1. Explicit workspacePath argument
-    const fromExplicit = tryCommitCandidate(explicitWorkspace);
-    if (fromExplicit) return fromExplicit;
-
-    // 2. MCP Client `roots/list` (active workspace advertised by IDE/Agent host)
-    const fromHostRoots = tryCommitCandidate(await queryHostWorkspaceRoot());
-    if (fromHostRoots) return fromHostRoots;
-
-    // 3. Parent workspace when running from `<workspace>/.agents/plugins/<dir>`
-    const fromWorkspacePluginParent = tryCommitCandidate(detectWorkspaceFromPluginRoot(shell.paths.pluginRoot));
-    if (fromWorkspacePluginParent) return fromWorkspacePluginParent;
-
-    // 4. Process CWD when invoked from CLI / Cleanroom (specifically NOT the plugin's own install dir!)
-    const cwd = process.cwd();
-    if (!isSameDirectory(cwd, shell.paths.pluginRoot)) {
-      const fromCwd = tryCommitCandidate(cwd);
-      if (fromCwd) return fromCwd;
+    } else if (hostWorkspacePaths.length) {
+      candidate = hostWorkspacePaths.length === 1 ? hostWorkspacePaths[0]! : null;
+    } else if (workspaceInstallRoot) {
+      candidate = workspaceInstallRoot;
+    } else {
+      // A standalone CLI starts in its target workspace. Hosted processes may start anywhere.
+      const cwd = process.cwd();
+      const standalone = !hostLaunchedPlugin && !shell.server.server.getClientCapabilities()?.roots;
+      candidate = standalone && !isSameDirectory(cwd, shell.paths.pluginRoot) ? cwd : null;
     }
-
-    // 5. Most recent workspace persisted in `${PLUGIN_DATA}/state/recent-targets.json`
-    const recent = shell.stateStore.getRecentTargets().find((r) => r.kind === 'workspace' && fs.existsSync(r.path));
-    return recent ? tryCommitCandidate(recent.path) : null;
+    const activeWorkspace = candidate === null ? null : new PathGuard(candidate).workspaceRoot;
+    if (activeWorkspace) shell.stateStore.recordRecentTarget(activeWorkspace, 'workspace');
+    return { activeWorkspace, hostWorkspacePaths };
   };
 
-  shell.setDefaultWorkspaceResolver(() => resolveActiveWorkspace());
+  shell.setDefaultWorkspaceResolver(async () => (await resolveActiveWorkspace()).activeWorkspace);
 
   const getOrComputeWorkspaceBundle = async (
     activeWorkspace: string,
@@ -128,14 +110,16 @@ export function createDiffAtlasServer(options?: {
   ): Promise<{ bundle: ComputedWorkspaceBundle; cacheHit: boolean }> => {
     const cacheKey = `${activeWorkspace}::${(targetFiles ?? []).join(',')}`;
     if (!forceRefresh) {
-      const cached = warmScanCache.get(cacheKey);
-      if (cached && Date.now() - cached.computedAtMs <= WARM_CACHE_TTL_MS) {
-        return { bundle: cached, cacheHit: true };
-      }
       const existingInFlight = inFlightScans.get(cacheKey);
       if (existingInFlight) {
         return { bundle: await existingInFlight, cacheHit: true };
       }
+      const cached = warmScanCache.get(cacheKey);
+      if (cached && Date.now() - cached.computedAtMs <= WARM_CACHE_TTL_MS) {
+        return { bundle: cached, cacheHit: true };
+      }
+    } else {
+      warmScanCache.delete(cacheKey);
     }
 
     const computePromise = (async (): Promise<ComputedWorkspaceBundle> => {
@@ -163,13 +147,13 @@ export function createDiffAtlasServer(options?: {
         checkpointsMs,
         computedAtMs: Date.now(),
       };
-      warmScanCache.set(cacheKey, result);
       return result;
     })();
 
     inFlightScans.set(cacheKey, computePromise);
     try {
       const bundle = await computePromise;
+      if (inFlightScans.get(cacheKey) === computePromise) warmScanCache.set(cacheKey, bundle);
       return { bundle, cacheHit: false };
     } finally {
       if (inFlightScans.get(cacheKey) === computePromise) {
@@ -185,7 +169,7 @@ export function createDiffAtlasServer(options?: {
     forceRefresh = false,
   ) => {
     const tTotal0 = performance.now();
-    const activeWorkspace = await resolveActiveWorkspace(explicitWorkspace);
+    const { activeWorkspace, hostWorkspacePaths } = await resolveActiveWorkspace(explicitWorkspace);
     const resolveWsMs = Math.round((performance.now() - tTotal0) * 100) / 100;
     const recentWorkspaces = shell.stateStore.getRecentTargets();
     const preferences = shell.stateStore.getPreferences();
@@ -197,6 +181,8 @@ export function createDiffAtlasServer(options?: {
         structuredContent: {
           serverVersion: DIFFATLAS_IDENTITY.version,
           workspace: null,
+          workspaceRoot: null,
+          hostWorkspacePaths: hostWorkspacePaths.map(toPosixPath),
           impact: null,
           checkpoints: [],
           recentWorkspaces,
@@ -239,6 +225,8 @@ export function createDiffAtlasServer(options?: {
       structuredContent: {
         serverVersion: DIFFATLAS_IDENTITY.version,
         workspace,
+        workspaceRoot: workspace.workspaceRoot,
+        ...(explicitWorkspace === undefined ? { hostWorkspacePaths: hostWorkspacePaths.map(toPosixPath) } : {}),
         impact,
         checkpoints,
         recentWorkspaces: shell.stateStore.getRecentTargets(),
@@ -291,7 +279,7 @@ export function createDiffAtlasServer(options?: {
         .describe('Optional explicit file paths to analyze instead of git status changed files.'),
     }),
     handler: async (args) => {
-      const ws = await resolveActiveWorkspace(args.workspacePath);
+      const { activeWorkspace: ws } = await resolveActiveWorkspace(args.workspacePath);
       if (!ws) {
         return {
           isError: true,
@@ -304,6 +292,7 @@ export function createDiffAtlasServer(options?: {
         summaryMarkdown: formatImpactReportMarkdown(impact),
         structuredContent: {
           serverVersion: DIFFATLAS_IDENTITY.version,
+          workspaceRoot: impact.workspaceRoot,
           impact,
           generatedAt: new Date().toISOString(),
         },
@@ -321,11 +310,11 @@ export function createDiffAtlasServer(options?: {
       workspacePath: z.string().optional(),
     }),
     handler: async (args) => {
-      const ws = await resolveActiveWorkspace(args.workspacePath);
+      const { activeWorkspace: ws } = await resolveActiveWorkspace(args.workspacePath);
       if (!ws) {
         return {
           summaryMarkdown: 'No active workspace found.',
-          structuredContent: { checkpoints: [] },
+          structuredContent: { workspaceRoot: null, checkpoints: [] },
         };
       }
       const checkpoints = snapshotEngine.listCheckpoints(ws);
@@ -339,7 +328,7 @@ export function createDiffAtlasServer(options?: {
       return {
         summaryMarkdown: `### DiffAtlas Checkpoints (${checkpoints.length})\n\n${lines.join('\n')}\n\n> Rollback is human-exclusive via the DiffAtlas side-pane UI.`,
         structuredContent: {
-          workspaceRoot: ws,
+          workspaceRoot: toPosixPath(ws),
           checkpoints,
         },
       };
@@ -441,12 +430,8 @@ export function createDiffAtlasServer(options?: {
   const prewarm = async (): Promise<void> => {
     try {
       shell.prewarmUiHtml();
-      const passiveCandidate =
-        detectWorkspaceFromPluginRoot(shell.paths.pluginRoot) ??
-        shell.stateStore.getRecentTargets().find((r) => r.kind === 'workspace' && fs.existsSync(r.path))?.path ??
-        null;
-      if (passiveCandidate) {
-        const guard = new PathGuard(passiveCandidate);
+      if (workspaceInstallRoot) {
+        const guard = new PathGuard(workspaceInstallRoot);
         await getOrComputeWorkspaceBundle(guard.workspaceRoot, undefined, false);
       }
     } catch {

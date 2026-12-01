@@ -3,11 +3,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build as esbuild } from 'esbuild';
 import fs from 'node:fs';
 import os from 'node:os';
+import { getPluginStageDir, handleOldWorkspaceMirror } from './plugin-stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 async function main() {
+  const stagedPluginDir = getPluginStageDir(rootDir, process.argv.includes('--global-stage'));
+  handleOldWorkspaceMirror(rootDir, stagedPluginDir);
   const tmpRunnerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'da-audit-runner-'));
   const runnerBundle = path.join(tmpRunnerDir, 'auditor-bundle.mjs');
 
@@ -27,7 +30,7 @@ async function main() {
     const mod = await import(pathToFileURL(runnerBundle).href);
     const report = await mod.runPluginSelfAudit({
       projectRoot: rootDir,
-      stagedPluginDir: path.join(rootDir, '.agents', 'plugins', 'diffatlas'),
+      stagedPluginDir,
       pluginId: 'diffatlas',
       expectHooks: true,
     });
