@@ -258,7 +258,7 @@ export function buildJvmWorkspaceIndex(
     const types = new Set<string>([stem]);
 
     const declRe =
-      /(?:^|[\n;{])\s*(?:(?:public|internal|private|protected|abstract|final|sealed|open|data|value|enum|annotation|static|expect|actual|inner|fun)\s+)*(?:class|interface|enum|record|object)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+      /(?:^|[\n;{])[ \t]*(?:(?:public|internal|private|protected|abstract|final|sealed|open|data|value|enum|annotation|static|expect|actual|inner|fun)\s+)*(?:class|interface|enum|record|object)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
     for (const dm of declReady.matchAll(declRe)) {
       if (dm[1]) types.add(dm[1]);
     }

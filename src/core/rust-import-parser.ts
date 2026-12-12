@@ -404,7 +404,7 @@ export function parseRustImports(
 
   // 1. External `mod foo;` declarations (supporting `r#type` raw idents and ANY order of `#[cfg(...)]` + `#[path = "custom.rs"]`!)
   const modRe =
-    /(?:^|[;\n{}\]])\s*((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+((?:r#)?[A-Za-z_][A-Za-z0-9_]*)\s*;/g;
+    /(?:^|[;\n{}\]])[ \t]*((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+((?:r#)?[A-Za-z_][A-Za-z0-9_]*)\s*;/g;
   for (const m of masked.matchAll(modRe)) {
     const rawModName = m[2]!;
     const modName = stripRustRawIdent(rawModName);
@@ -440,7 +440,7 @@ export function parseRustImports(
   }
 
   // 2. `use ...;` statements (including `pub use` re-exports, single-line attributes, `{ use ...; }`, and nested brace trees)
-  const useRe = /(?:^|[;\n{}\]])\s*(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/g;
+  const useRe = /(?:^|[;\n{}\]])[ \t]*(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/g;
   for (const m of masked.matchAll(useRe)) {
     const isPub = Boolean(m[1]);
     const treeText = (m[2] ?? '').trim();
@@ -516,7 +516,7 @@ export function parseRustImports(
   }
 
   // 3. Legacy `extern crate <name>;` targeting workspace crates
-  const externCrateRe = /(?:^|[;\n}\]])\s*(?:pub\s+)?extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*;/g;
+  const externCrateRe = /(?:^|[;\n}\]])[ \t]*(?:pub\s+)?extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*;/g;
   for (const em of masked.matchAll(externCrateRe)) {
     const crateIdent = em[1]!;
     if (RUST_STD_CRATES.has(crateIdent)) continue;

@@ -229,66 +229,88 @@ function extractPythonLogicalStatements(sourceText: string): {
       masked,
     );
 
-  // Split into logical statements respecting parentheses `()`, brackets `[]`, braces `{}`, `;`, and `\` continuations
+  // Split into logical statements respecting parentheses `()`, brackets `[]`, braces `{}`, `;`, and `\` continuations.
+  // Uses O(L) slice-chunk accumulation + `hasNonWs` flag instead of per-char `buf.trim()`, avoiding quadratic stalls on
+  // large multiline dict/list/tuple literals (e.g. protobuf/onnxruntime/huggingface_hub tables).
   const statements: PyLogicalStatement[] = [];
-  let buf = '';
+  let chunks: string[] = [];
+  let segStart = 0;
+  let hasNonWs = false;
   let stmtStartLine = 1;
   let currentLine = 1;
   let parenDepth = 0;
 
-  const flush = () => {
-    const trimmed = buf.trim();
-    if (trimmed.length > 0) {
-      statements.push({ text: trimmed, startLine: stmtStartLine });
+  const pushSlice = (end: number) => {
+    if (end > segStart) {
+      chunks.push(masked.slice(segStart, end));
     }
-    buf = '';
+  };
+
+  const flush = () => {
+    if (hasNonWs) {
+      const raw = chunks.length === 1 ? chunks[0]! : chunks.join('');
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) {
+        statements.push({ text: trimmed, startLine: stmtStartLine });
+      }
+    }
+    chunks = [];
+    hasNonWs = false;
   };
 
   for (let p = 0; p < masked.length; p++) {
     const ch = masked[p]!;
-    if (buf.trim().length === 0 && ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n' && ch !== ';') {
+
+    // Explicit backslash line continuation
+    if (ch === '\\' && (masked[p + 1] === '\n' || (masked[p + 1] === '\r' && masked[p + 2] === '\n'))) {
+      pushSlice(p);
+      if (hasNonWs) chunks.push(' ');
+      if (masked[p + 1] === '\r') p += 2;
+      else p += 1;
+      segStart = p + 1;
+      currentLine++;
+      continue;
+    }
+
+    if (!hasNonWs && ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n' && ch !== ';') {
       stmtStartLine = currentLine;
+      hasNonWs = true;
     }
 
     if (ch === '(' || ch === '[' || ch === '{') {
       parenDepth++;
-      buf += ch;
       continue;
     }
     if (ch === ')' || ch === ']' || ch === '}') {
       parenDepth = Math.max(0, parenDepth - 1);
-      buf += ch;
-      continue;
-    }
-
-    // Explicit backslash line continuation
-    if (ch === '\\' && (masked[p + 1] === '\n' || (masked[p + 1] === '\r' && masked[p + 2] === '\n'))) {
-      if (masked[p + 1] === '\r') p += 2;
-      else p += 1;
-      currentLine++;
-      buf += ' ';
       continue;
     }
 
     if (ch === '\n') {
+      pushSlice(p);
+      segStart = p + 1;
       currentLine++;
       if (parenDepth === 0) {
         flush();
-      } else {
-        buf += ' ';
+      } else if (hasNonWs) {
+        chunks.push(' ');
       }
       continue;
     }
 
     if (ch === ';' && parenDepth === 0) {
+      pushSlice(p);
+      segStart = p + 1;
       flush();
       continue;
     }
 
-    if (ch !== '\r') {
-      buf += ch;
+    if (ch === '\r') {
+      pushSlice(p);
+      segStart = p + 1;
     }
   }
+  pushSlice(masked.length);
   flush();
 
   return { statements, lines, hasDynamicImportlibHook };
@@ -410,8 +432,12 @@ export function parsePythonImports(
   };
 
   for (const stmt of statements) {
-    // Strip single-line suite header prefixes like `if TYPE_CHECKING: from .x import y`, `with suppress(ImportError): import pkg`, or `try: import pkg`
-    const text = stmt.text.replace(/^(?:(?:if|elif|with)\s+[^:]+|else|try|except(?:\s+[^:]+)?|finally)\s*:\s*/, '');
+    // Strip single-line suite header prefixes like `if TYPE_CHECKING: from .x import y`, `with suppress(ImportError): import pkg`, or `try: import pkg`.
+    // Avoid overlapping `[^:]+` + `\s*:` quantifiers that backtrack quadratically on long space-masked strings without `:`.
+    const text = stmt.text.replace(
+      /^(?:(?:if|elif|with)\s+[^:]+|else[ \t]*|try[ \t]*|except(?:\s+[^:]+|[ \t]*)|finally[ \t]*):[ \t]*/,
+      '',
+    );
 
     // 1. `from <dots><module?> import <names>` (also handles valid compact `from.mod import x` syntax)
     const fromMatch = /^from(?:\s+|\s*(?=\.))(\.+)?([A-Za-z_][A-Za-z0-9_.]*)?\s+import\s+(.+)$/.exec(text);
@@ -643,20 +669,22 @@ export function parsePythonImports(
     }
 
     // 3. Dynamic import calls (`importlib.import_module(...)`, `spec_from_file_location(...)`, `__import__(...)`)
-    const dynMatch = /\b(importlib\.import_module|importlib\.util\.spec_from_file_location|spec_from_file_location|__import__)\s*\(/.exec(
-      text,
-    );
-    if (dynMatch) {
-      pushUnique({
-        sourceFile: sourceFilePosix,
-        targetFile: null,
-        specifier: dynMatch[1]!,
-        line: stmt.startLine,
-        snippet: getSnippet(stmt.startLine),
-        kind: 'dynamic_import',
-        confidence: 'low',
-        note: `Dynamic Python loader "${dynMatch[1]}" detected — runtime module binding requires manual verification.`,
-      });
+    if (hasDynamicImportlibHook) {
+      const dynMatch = /\b(importlib\.import_module|importlib\.util\.spec_from_file_location|spec_from_file_location|__import__)\s*\(/.exec(
+        text,
+      );
+      if (dynMatch) {
+        pushUnique({
+          sourceFile: sourceFilePosix,
+          targetFile: null,
+          specifier: dynMatch[1]!,
+          line: stmt.startLine,
+          snippet: getSnippet(stmt.startLine),
+          kind: 'dynamic_import',
+          confidence: 'low',
+          note: `Dynamic Python loader "${dynMatch[1]}" detected — runtime module binding requires manual verification.`,
+        });
+      }
     }
   }
 

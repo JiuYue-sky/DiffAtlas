@@ -101,7 +101,7 @@ interface CachedFileParse {
 }
 
 const MAX_PARSABLE_CODE_FILE_BYTES = 1024 * 1024; // 1 MiB safety limit per source file
-const SOURCE_READ_BATCH_SIZE = 4;
+const SOURCE_READ_BATCH_SIZE = 16;
 const MAX_PARSE_CACHE_ENTRIES = MAX_WORKSPACE_FILES;
 const MAX_WARNINGS = 40;
 

@@ -7,7 +7,7 @@
 
 ---
 
-## 1. Real-World Platform Verification Matrix (`v0.2.0`)
+## 1. Real-World Platform Verification Matrix (`v0.2.1`)
 
 To maintain complete transparency with open-source users, the table below distinguishes hands-on physical verification from Agent-driven automated testing:
 

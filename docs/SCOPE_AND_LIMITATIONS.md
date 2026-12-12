@@ -2,7 +2,7 @@
 
 [简体中文](./SCOPE_AND_LIMITATIONS.zh-CN.md) | **English**
 
-This document defines the practical engineering boundaries of **DiffAtlas (`v0.2.0`)** — where it delivers the highest value in the **Google Antigravity (`agy`)** and **MCP Apps (`SEP-1865`)** ecosystems, where its current capabilities intentionally stop, and when complementary tools should be used instead.
+This document defines the practical engineering boundaries of **DiffAtlas (`v0.2.1`)** — where it delivers the highest value in the **Google Antigravity (`agy`)** and **MCP Apps (`SEP-1865`)** ecosystems, where its current capabilities intentionally stop, and when complementary tools should be used instead.
 
 ---
 
@@ -34,11 +34,11 @@ DiffAtlas is purpose-built for the following workflows:
 
 ---
 
-## 3. Current Limitations & Known Gaps (`v0.2.0`)
+## 3. Current Limitations & Known Gaps (`v0.2.1`)
 
 Being transparent about what DiffAtlas **does not** yet cover helps set clear expectations:
 
-### 3.1 Language Coverage & Remaining Gaps (`v0.2.0`)
+### 3.1 Language Coverage & Remaining Gaps (`v0.2.1`)
 - **Currently supported for dependency impact graphs & Simulate Impact (8 mainstream families)**:
   - **TypeScript / JavaScript** (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)
   - **Vue / Svelte / Astro SFCs** (`.vue`, `.svelte`, `.astro` `<script>` & frontmatter blocks)
@@ -62,7 +62,8 @@ Being transparent about what DiffAtlas **does not** yet cover helps set clear ex
 - **Retention quota**: Per-workspace storage is LRU-capped at **50 checkpoints / 200 MiB**. **Time Machine is a fast safety net between commits — it does NOT replace Git.**
 
 ### 3.4 Repository Scale & Visual Graph Ceilings
-- **Workspace scan budget & deadline**: Scans enforce a hard limit of **20,000 eligible files** (`MAX_WORKSPACE_FILES`, including deleted tracked files; configurable downward via `DIFFATLAS_MAX_FILES`, `1..20000`). Above the limit, DiffAtlas fails fast with `WORKSPACE_TOO_LARGE` before running Git status or dependency parsing rather than publishing a truncated partial graph — set `workspacePath` to a smaller subproject (`targetFiles` only selects starting points for impact analysis). Scan timeouts default to **10s** (`open_workbench` / `analyze_diff_impact`) and **8s** (app-only refresh/simulation) and can be customized via `DIFFATLAS_TOOL_TIMEOUT_MS` (`100..300000` ms; the UI client deadline extends automatically by `+2,000 ms`).
+- **Workspace scan budget & deadline**: Scans enforce a hard limit of **20,000 eligible files** (`MAX_WORKSPACE_FILES`, including deleted tracked files; configurable downward via `DIFFATLAS_MAX_FILES`, `1..20000`) while pruning ignored directories and Python virtualenvs during streaming enumeration. Subproject scans inside a Git repository automatically inherit enclosing root and ancestor `.gitignore` rules (unless `workspacePath` explicitly targets a folder inside an ignored directory). Above the limit, DiffAtlas fails fast with `WORKSPACE_TOO_LARGE` before running Git status or dependency parsing rather than publishing a truncated partial graph — set `workspacePath` to a smaller subproject (`targetFiles` only selects starting points for impact analysis). Scan timeouts default to **10s** (`open_workbench` / `analyze_diff_impact`) and **8s** (app-only refresh/simulation) and can be customized via `DIFFATLAS_TOOL_TIMEOUT_MS` (`100..300000` ms; the UI client deadline extends automatically by `+2,000 ms`).
+- **In-memory incremental parse cache**: Per-file parse caches live in Worker RAM within a running MCP server session (delivering sub-100ms warm re-scans inside persistent sessions); `--data-dir` stores Time Machine snapshots, audit logs, and UI preferences only, so short-lived one-shot CLI server processes always perform a cold scan.
 - **Inline SVG graph caps**: To stay legible inside a side pane, the visual graph displays up to **120 nodes / 260 edges** (up to **14 nodes per column**, with a `+N more` overflow indicator pointing to the Files tab).
 - **Initial trajectory budget**: `open_workbench` trims initial trajectory payload to 600 file entries (staying safely under Antigravity's 1 MiB trajectory cap) and hydrates the rest via `app_get_workbench_state`.
 

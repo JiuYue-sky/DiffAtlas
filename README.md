@@ -2,7 +2,7 @@
 
 **Language / 语言**: **English** | [简体中文](./README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-v0.2.0-blue)
+![Version](https://img.shields.io/badge/version-v0.2.1-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D6)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20_LTS-339933)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -34,7 +34,7 @@
 **1. Deterministic 1–2 hop multi-language impact graph**
 - Pure TypeScript + WASM parsing — **no `node-gyp`, no native compilation**, works out of the box on all three platforms
 - Covers **TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, C#** — eight language families
-- Honors nested `.gitignore`, `tsconfig` project references, `go.mod replace`, Cargo workspaces and other real-world structures
+- Honors enclosing & nested `.gitignore` (including subproject scans inside monorepos), Python virtualenvs, `tsconfig` project references, `go.mod replace`, Cargo workspaces and other real-world structures
 - Every dependency edge carries `file:line` evidence; dynamic loading and wildcard imports are explicitly flagged **low confidence** instead of pretending certainty
 - In headless environments (CLI / standard MCP clients) it degrades gracefully into a Markdown evidence report
 
@@ -76,7 +76,7 @@ agy plugin list
 The plugin is installed to `~/.gemini/config/plugins/diffatlas/` by default, available in every workspace and in the left-hand `global` sidebar.
 
 **Option B: Release bundle (no CLI needed)**
-Download `diffatlas-plugin-v0.2.0.zip` (Windows) or `.tar.gz` (macOS/Linux), verify the `.sha256`, then drop the extracted `diffatlas/` into `~/.gemini/config/plugins/` and confirm it under **Customizations > Installed**.
+Download `diffatlas-plugin-v0.2.1.zip` (Windows) or `.tar.gz` (macOS/Linux), verify the `.sha256`, then drop the extracted `diffatlas/` into `~/.gemini/config/plugins/` and confirm it under **Customizations > Installed**.
 
 **Option C: build from source (developers)**
 ```bash

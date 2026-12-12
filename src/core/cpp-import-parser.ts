@@ -18,6 +18,46 @@ const CPP_STD_HEADER_NAMES = new Set([
 ]);
 
 /**
+ * Checks in-place whether `chars[firstNonWs..end)` matches `# <ws> (include|import) <ws>`
+ * without slicing or joining the line (prevents O(L^2) stalls on huge single-line C/C++ string tables).
+ */
+function isMaskedIncludeDirectivePrefix(chars: readonly string[], firstNonWs: number, end: number): boolean {
+  if (firstNonWs >= end || chars[firstNonWs] !== '#') return false;
+  let k = firstNonWs + 1;
+  while (k < end && (chars[k] === ' ' || chars[k] === '\t')) k++;
+  const kwStart = k;
+  const remaining = end - kwStart;
+  if (remaining < 6) return false;
+  let kwLen = 0;
+  if (
+    remaining >= 7 &&
+    chars[kwStart] === 'i' &&
+    chars[kwStart + 1] === 'n' &&
+    chars[kwStart + 2] === 'c' &&
+    chars[kwStart + 3] === 'l' &&
+    chars[kwStart + 4] === 'u' &&
+    chars[kwStart + 5] === 'd' &&
+    chars[kwStart + 6] === 'e'
+  ) {
+    kwLen = 7;
+  } else if (
+    chars[kwStart] === 'i' &&
+    chars[kwStart + 1] === 'm' &&
+    chars[kwStart + 2] === 'p' &&
+    chars[kwStart + 3] === 'o' &&
+    chars[kwStart + 4] === 'r' &&
+    chars[kwStart + 5] === 't'
+  ) {
+    kwLen = 6;
+  } else {
+    return false;
+  }
+  k = kwStart + kwLen;
+  while (k < end && (chars[k] === ' ' || chars[k] === '\t')) k++;
+  return k === end;
+}
+
+/**
  * Masks C/C++ `//`, `/* ... *\/`, C++11 raw strings `R"d(...)d"`, and non-`#include` normal string literals
  * (including `\`-continued multiline strings) while keeping `#include "..."` directives intact.
  */
@@ -25,6 +65,12 @@ function maskCppCommentsAndRawStrings(source: string): string {
   const chars = new Array<string>(source.length);
   let i = 0;
   let lineStart = 0;
+  let lineFirstNonWs = 0;
+
+  const advanceLine = (nextStart: number) => {
+    lineStart = nextStart;
+    lineFirstNonWs = nextStart;
+  };
 
   while (i < source.length) {
     const ch = source[i]!;
@@ -33,7 +79,7 @@ function maskCppCommentsAndRawStrings(source: string): string {
     if (ch === '\n') {
       chars[i] = '\n';
       i++;
-      lineStart = i;
+      advanceLine(i);
       continue;
     }
 
@@ -60,7 +106,7 @@ function maskCppCommentsAndRawStrings(source: string): string {
           break;
         }
         chars[i] = source[i] === '\n' ? '\n' : ' ';
-        if (source[i] === '\n') lineStart = i + 1;
+        if (source[i] === '\n') advanceLine(i + 1);
         i++;
       }
       continue;
@@ -77,7 +123,7 @@ function maskCppCommentsAndRawStrings(source: string): string {
           const end = closeIdx + closeSeq.length;
           for (let k = i; k < end; k++) {
             chars[k] = source[k] === '\n' ? '\n' : ' ';
-            if (source[k] === '\n') lineStart = k + 1;
+            if (source[k] === '\n') advanceLine(k + 1);
           }
           i = end;
           continue;
@@ -99,8 +145,11 @@ function maskCppCommentsAndRawStrings(source: string): string {
     // Preserve `#include "..."` and `#import "..."` verbatim (checking already-masked `chars` so `#include /* c */ "x.h"` works!),
     // while masking all other double-quoted strings (including backslash-continued multiline strings).
     if (ch === '"') {
-      const maskedLinePrefix = chars.slice(lineStart, i).join('');
-      if (/^[ \t]*#[ \t]*(?:include|import)[ \t]*$/.test(maskedLinePrefix)) {
+      if (lineFirstNonWs < lineStart) lineFirstNonWs = lineStart;
+      while (lineFirstNonWs < i && (chars[lineFirstNonWs] === ' ' || chars[lineFirstNonWs] === '\t')) {
+        lineFirstNonWs++;
+      }
+      if (isMaskedIncludeDirectivePrefix(chars, lineFirstNonWs, i)) {
         chars[i] = '"';
         i++;
         while (i < source.length && source[i] !== '\n') {
@@ -122,12 +171,12 @@ function maskCppCommentsAndRawStrings(source: string): string {
             if (source[i + 1] === '\r' && source[i + 2] === '\n') {
               chars[i + 1] = ' ';
               chars[i + 2] = '\n';
-              lineStart = i + 3;
+              advanceLine(i + 3);
               i += 3;
               continue;
             }
             chars[i + 1] = source[i + 1] === '\n' ? '\n' : ' ';
-            if (source[i + 1] === '\n') lineStart = i + 2;
+            if (source[i + 1] === '\n') advanceLine(i + 2);
             i += 2;
             continue;
           }
@@ -136,7 +185,7 @@ function maskCppCommentsAndRawStrings(source: string): string {
         }
         if (source[i] === '\n') {
           chars[i] = '\n';
-          lineStart = i + 1;
+          advanceLine(i + 1);
           i++;
           break;
         }

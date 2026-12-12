@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { toPosixPath } from '../kit/path-guard.js';
 
 /** Directories always excluded from workspace scanning regardless of nesting depth */
 export const DEFAULT_IGNORED_DIRS = new Set([
@@ -9,6 +10,7 @@ export const DEFAULT_IGNORED_DIRS = new Set([
   '_agents',
   '_agent',
   'node_modules',
+  'site-packages',
   '__pycache__',
   '.pytest_cache',
   '.mypy_cache',
@@ -26,22 +28,64 @@ export const DEFAULT_IGNORED_DIRS = new Set([
 /** Build artifact dirs skipped by default unless located inside application source folders (`src/`, `lib/`, `app/`) */
 const DEFAULT_BUILD_OUTPUT_DIRS = new Set(['dist', 'build', 'coverage', '.gradle', 'cmake-build-debug', 'cmake-build-release']);
 
-/** Names that are only ignored when confirmed to be a real Python virtualenv (not `src/env/config.ts`!) */
-const CONDITIONAL_VENV_DIR_NAMES = new Set(['venv', 'env']);
+/**
+ * Candidate names checked for a real Python virtualenv (`pyvenv.cfg`, `bin/activate`, or `Scripts/activate`).
+ * Matches `venv`, `env`, `.venv-gacha`, `venv-312`, `my-venv`, `env_prod`, `virtualenv`, etc., while never skipping
+ * ordinary source folders like `src/env/`, `env-config/`, or `environment/`.
+ */
+const CONDITIONAL_VENV_DIR_RE = /^(?:\.?(?:venv|virtualenv|env)(?:$|[-_.\d])|.*[-_.](?:venv|virtualenv)(?:$|[-_.\d]))/i;
 
 /** Rust/Maven `target/` and .NET `obj/`/`bin/` only skipped when confirmed build artifact folders */
 const CONDITIONAL_BUILD_DIR_NAMES = new Set(['target', 'obj', 'bin']);
 
 const SOURCE_CONTAINER_SEGMENTS = new Set(['src', 'lib', 'app', 'source', 'core']);
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+export interface EnclosingGitRootInfo {
+  gitTopLevel: string;
+  /** POSIX prefix from `gitTopLevel` to workspace root ending in `/`, or `""` when at repo root */
+  gitSubPrefix: string;
+}
+
+/**
+ * Pure filesystem upward walk (~0.03ms, ZERO child processes) to locate enclosing `.git` root
+ * and compute monorepo subdirectory prefix (`gitSubPrefix`).
+ */
+export function findEnclosingGitRootSync(canonicalWorkspaceRoot: string): EnclosingGitRootInfo | null {
+  let realWs = canonicalWorkspaceRoot;
+  try {
+    realWs = fs.realpathSync.native(canonicalWorkspaceRoot);
+  } catch {
+    realWs = canonicalWorkspaceRoot;
+  }
+  let cursor = realWs;
+  while (true) {
+    if (fs.existsSync(path.join(cursor, '.git'))) {
+      let realTop = cursor;
+      try {
+        realTop = fs.realpathSync.native(cursor);
+      } catch {
+        realTop = cursor;
+      }
+      const rel = toPosixPath(path.relative(realTop, realWs));
+      const escaped = rel === '..' || rel.startsWith('../');
+      const gitSubPrefix = rel && !escaped ? `${rel.replace(/\/+$/, '')}/` : '';
+      return { gitTopLevel: realTop, gitSubPrefix };
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
+}
 
 interface GitignoreRule {
-  /** Base POSIX directory prefix where this rule was defined (`""` for workspace root) */
+  /** Base POSIX directory prefix where this rule was defined (`""` for rule root) */
   basePrefix: string;
+  /** Pre-computed prefix + `/` (lowercased on case-insensitive OSes) for fast ancestor scoping */
+  basePrefixWithSlash: string;
   negated: boolean;
   dirOnly: boolean;
   regex: RegExp;
-  /** Matches strictly nested children under a directory-only rule (never a sibling regular file with the same name) */
-  nestedUnderDirRegex?: RegExp;
 }
 
 function escapeRegexChar(ch: string): string {
@@ -122,18 +166,16 @@ function compileGitignoreLine(rawLine: string, basePrefix = ''): GitignoreRule |
   // Reject pathological patterns with too many nested `.*` wildcards (ReDoS protection)
   if ((body.match(/\.\*/g) ?? []).length > 6) return null;
 
-  const fullPattern = anchored
-    ? `^${body}(?:/.*)?$`
-    : `(?:^|/)${body}(?:/.*)?$`;
-  const nestedPattern = anchored ? `^${body}/` : `(?:^|/)${body}/`;
+  const exactPattern = anchored ? `^${body}$` : `(?:^|/)${body}$`;
+  const normalizedBase = basePrefix ? (CASE_INSENSITIVE_FS ? `${basePrefix.toLowerCase()}/` : `${basePrefix}/`) : '';
 
   try {
     return {
       basePrefix,
+      basePrefixWithSlash: normalizedBase,
       negated,
       dirOnly,
-      regex: new RegExp(fullPattern),
-      ...(dirOnly ? { nestedUnderDirRegex: new RegExp(nestedPattern) } : {}),
+      regex: new RegExp(exactPattern, CASE_INSENSITIVE_FS ? 'i' : ''),
     };
   } catch {
     // Skip malformed regex character classes like `[z-a]` without aborting remaining rules!
@@ -184,36 +226,103 @@ function isConfirmedCompiledArtifactDir(dirAbs: string, dirName: string): boolea
   }
 }
 
+function readRulesFromFile(filePath: string, basePrefix: string, target: GitignoreRule[]): void {
+  if (!fs.existsSync(filePath)) return;
+  try {
+    const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    for (const line of content.split(/\r?\n/)) {
+      if (target.length >= MAX_GITIGNORE_RULES) break;
+      const rule = compileGitignoreLine(line, basePrefix);
+      if (rule) target.push(rule);
+    }
+  } catch {
+    // Ignore unreadable .gitignore
+  }
+}
+
+function evalSinglePathAgainstRules(
+  repoRelPath: string,
+  isDirectory: boolean,
+  rules: readonly GitignoreRule[],
+): boolean {
+  const cmpPath = CASE_INSENSITIVE_FS ? repoRelPath.toLowerCase() : repoRelPath;
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDirectory) continue;
+    let target = repoRelPath;
+    if (rule.basePrefixWithSlash) {
+      if (!cmpPath.startsWith(rule.basePrefixWithSlash)) continue;
+      target = repoRelPath.slice(rule.basePrefixWithSlash.length);
+    }
+    if (rule.regex.test(target)) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
+}
+
 /**
  * Lightweight zero-dependency `.gitignore` matcher for workspace tree & dependency scanning.
- * Supports root `.gitignore`, `.git/info/exclude`, nested subdirectory `.gitignore` files,
- * UTF-8 BOM files, POSIX character classes (`*.py[cod]`), and safe virtualenv detection.
+ * Supports enclosing Git repo `.gitignore` & ancestor `.gitignore` files for subproject workspaces,
+ * `.git/info/exclude`, nested subdirectory `.gitignore` files, UTF-8 BOM files, POSIX character
+ * classes (`*.py[cod]`), git-faithful whitelist/negation semantics, and safe virtualenv detection.
  */
 export class GitignoreMatcher {
   private readonly workspaceRoot: string;
+  /** Non-empty (`"packages/web/"`) only when inheriting ancestor `.gitignore` rules from an enclosing Git repo */
+  private readonly gitSubPrefix: string;
   private readonly rules: GitignoreRule[] = [];
   private readonly loadedIgnoreDirs = new Set<string>();
+  private readonly dirIgnoreCache = new Map<string, boolean>();
   private readonly venvDirCache = new Map<string, boolean>();
   private readonly buildDirCache = new Map<string, boolean>();
 
-  constructor(workspaceRoot: string) {
+  constructor(workspaceRoot: string, enclosingGit?: EnclosingGitRootInfo | null) {
     this.workspaceRoot = workspaceRoot;
-    this.loadIgnoreFile(path.join(workspaceRoot, '.git', 'info', 'exclude'), '');
-    this.loadIgnoreFile(path.join(workspaceRoot, '.gitignore'), '');
+    const gitCtx = enclosingGit === undefined ? findEnclosingGitRootSync(workspaceRoot) : enclosingGit;
+    const subPrefixClean = gitCtx?.gitSubPrefix ? gitCtx.gitSubPrefix.replace(/^\/+|\/+$/g, '') : '';
+
+    let inheritedSubPrefix = '';
+    if (gitCtx && subPrefixClean) {
+      const ancestorRules: GitignoreRule[] = [];
+      readRulesFromFile(path.join(gitCtx.gitTopLevel, '.git', 'info', 'exclude'), '', ancestorRules);
+      readRulesFromFile(path.join(gitCtx.gitTopLevel, '.gitignore'), '', ancestorRules);
+
+      const subSegments = subPrefixClean.split('/');
+      let workspaceExcludedByAncestor = false;
+      for (let i = 0; i < subSegments.length; i++) {
+        const ancPath = subSegments.slice(0, i + 1).join('/');
+        if (evalSinglePathAgainstRules(ancPath, true, ancestorRules)) {
+          // User explicitly selected a workspace inside an ignored directory (e.g. `out/_probe`):
+          // do NOT inherit enclosing rules that exclude the selected workspace itself.
+          workspaceExcludedByAncestor = true;
+          break;
+        }
+        if (i < subSegments.length - 1) {
+          readRulesFromFile(path.join(gitCtx.gitTopLevel, ancPath, '.gitignore'), ancPath, ancestorRules);
+        }
+      }
+
+      if (!workspaceExcludedByAncestor) {
+        inheritedSubPrefix = `${subPrefixClean}/`;
+        this.rules.push(...ancestorRules);
+        this.loadIgnoreFile(path.join(workspaceRoot, '.gitignore'), subPrefixClean);
+      }
+    }
+
+    this.gitSubPrefix = inheritedSubPrefix;
+    if (!this.gitSubPrefix) {
+      this.loadIgnoreFile(path.join(workspaceRoot, '.git', 'info', 'exclude'), '');
+      this.loadIgnoreFile(path.join(workspaceRoot, '.gitignore'), '');
+    }
     this.loadedIgnoreDirs.add('');
   }
 
   private loadIgnoreFile(filePath: string, basePrefix: string): void {
-    if (!fs.existsSync(filePath)) return;
-    try {
-      const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-      for (const line of content.split(/\r?\n/)) {
-        if (this.rules.length >= MAX_GITIGNORE_RULES) break;
-        const rule = compileGitignoreLine(line, basePrefix);
-        if (rule) this.rules.push(rule);
-      }
-    } catch {
-      // Ignore unreadable .gitignore
+    const prevLen = this.rules.length;
+    readRulesFromFile(filePath, basePrefix, this.rules);
+    if (this.rules.length !== prevLen) {
+      this.dirIgnoreCache.clear();
     }
   }
 
@@ -224,7 +333,8 @@ export class GitignoreMatcher {
     const clean = dirRelPosix.replace(/^\/+|\/+$/g, '');
     if (!clean || this.loadedIgnoreDirs.has(clean)) return;
     this.loadedIgnoreDirs.add(clean);
-    this.loadIgnoreFile(path.join(this.workspaceRoot, clean, '.gitignore'), clean);
+    const ruleBase = this.gitSubPrefix ? `${this.gitSubPrefix}${clean}` : clean;
+    this.loadIgnoreFile(path.join(this.workspaceRoot, clean, '.gitignore'), ruleBase);
   }
 
   private isConfirmedVenvDir(dirRelPosix: string): boolean {
@@ -243,6 +353,15 @@ export class GitignoreMatcher {
     return result;
   }
 
+  private isDirIgnoredByRules(cleanDirRel: string): boolean {
+    const repoDir = this.gitSubPrefix ? `${this.gitSubPrefix}${cleanDirRel}` : cleanDirRel;
+    const cached = this.dirIgnoreCache.get(repoDir);
+    if (cached !== undefined) return cached;
+    const result = evalSinglePathAgainstRules(repoDir, true, this.rules);
+    this.dirIgnoreCache.set(repoDir, result);
+    return result;
+  }
+
   public isIgnored(relPosixPath: string, isDirectory: boolean): boolean {
     const clean = relPosixPath.replace(/^\/+|\/+$/g, '');
     if (!clean) return false;
@@ -252,43 +371,37 @@ export class GitignoreMatcher {
 
     for (let i = 0; i < dirSegmentCount; i++) {
       const seg = segments[i]!;
-      if (DEFAULT_IGNORED_DIRS.has(seg)) return true;
-      if (DEFAULT_BUILD_OUTPUT_DIRS.has(seg)) {
+      const segLower = CASE_INSENSITIVE_FS ? seg.toLowerCase() : seg;
+      if (DEFAULT_IGNORED_DIRS.has(segLower)) return true;
+      if (DEFAULT_BUILD_OUTPUT_DIRS.has(segLower)) {
         const insideSourceContainer = segments.slice(0, i).some((anc) => SOURCE_CONTAINER_SEGMENTS.has(anc.toLowerCase()));
         if (!insideSourceContainer) return true;
       }
-      if (CONDITIONAL_VENV_DIR_NAMES.has(seg)) {
+      if (CONDITIONAL_VENV_DIR_RE.test(seg)) {
         const dirRel = segments.slice(0, i + 1).join('/');
         if (this.isConfirmedVenvDir(dirRel)) return true;
       }
-      if (CONDITIONAL_BUILD_DIR_NAMES.has(seg)) {
+      if (CONDITIONAL_BUILD_DIR_NAMES.has(segLower)) {
         const insideSourceContainer = segments.slice(0, i).some((anc) => SOURCE_CONTAINER_SEGMENTS.has(anc.toLowerCase()));
         if (!insideSourceContainer) {
           const dirRel = segments.slice(0, i + 1).join('/');
-          if (this.isConfirmedBuildArtifactDir(dirRel, seg)) return true;
+          if (this.isConfirmedBuildArtifactDir(dirRel, segLower)) return true;
         }
       }
     }
 
-    let ignored = false;
-    for (const rule of this.rules) {
-      let target = clean;
-      if (rule.basePrefix) {
-        const prefixWithSlash = `${rule.basePrefix}/`;
-        if (!clean.startsWith(prefixWithSlash)) continue;
-        target = clean.slice(prefixWithSlash.length);
-      }
-      if (rule.dirOnly && !isDirectory) {
-        // A directory-only rule (`build/`) ignores files *inside* `build/...`, never a regular file literally named `src/build`
-        if (rule.nestedUnderDirRegex?.test(target)) {
-          ignored = !rule.negated;
-        }
-        continue;
-      }
-      if (rule.regex.test(target)) {
-        ignored = !rule.negated;
-      }
+    if (this.rules.length === 0) return false;
+
+    // Gitignore(5) invariant: once any parent directory is excluded, descendants cannot be re-included by `!` rules.
+    let ancPrefix = '';
+    for (let i = 0; i < dirSegmentCount; i++) {
+      ancPrefix = i === 0 ? segments[0]! : `${ancPrefix}/${segments[i]!}`;
+      if (this.isDirIgnoredByRules(ancPrefix)) return true;
     }
-    return ignored;
+
+    if (isDirectory) return false;
+
+    const repoRel = this.gitSubPrefix ? `${this.gitSubPrefix}${clean}` : clean;
+    return evalSinglePathAgainstRules(repoRel, false, this.rules);
   }
 }

@@ -5,6 +5,41 @@
 
 ---
 
+## [0.2.1] - 2026-12-12
+
+### 中文更新说明
+
+- **消除 Python / C++ / Vue SFC / TS-JS 等解析器的平方级性能退化**：
+  - 修复 `src/core/py-import-parser.ts` 在逻辑语句切分循环中逐字符调用 `buf.trim()` 导致的 $O(L^2)$ 退化（改用 $O(L)$ 分片累加与 `hasNonWs` 状态标记，并消除未闭合 `if`/`except` 语句头正则的重叠量词回溯）；单份 250 KB 多行字典 `.py` 文件解析耗时由约 10.4 秒降至约 2–15 毫秒，含 15 份 150 KB 字典在内的 1,770 个 Python 文件冷扫描可在约 350–470 毫秒内完成（同进程二次热扫约 70 毫秒）。
+  - 修复 `src/core/cpp-import-parser.ts` 在长单行多字符串常量上逐 `"` 切片 `chars.slice(lineStart, i).join('')` 的 $O(L^2)$ 退化（350 KB 单行 15,000 字符串表降至约 7 毫秒）。
+  - 将 TS/JS、Vue/Svelte/Astro SFC、Rust、Java/Kotlin、C# 解析器语句边界正则中的前导 `\s*` 收窄为水平空白 `[ \t]*`，消除大模板/大块注释被掩码为数万空行时的跨换行重复扫描（249 KB Vue SFC 由约 1.48 秒降至约 18 毫秒）；并将 `ImpactAnalyzer` 源码异步读取并发批次从 `4` 调优至 `16`。
+- **修复 Git 子目录工作区 `.gitignore` 继承与规则语义偏差**：
+  - `inspectWorkspaceFiles` 与 `GitignoreMatcher` 现会在目录枚举前先定位上层 Git 仓库根（`findEnclosingGitRootSync`），当 `workspacePath` 指向仓库内受跟踪子目录（如 Monorepo 子包或 `tools/`）时自动继承仓库根 `.git/info/exclude`、根 `.gitignore` 及中间祖先目录 `.gitignore`；若用户显式打开位于被忽略目录内的独立子目录（如 `out/_probe`），则不会误用将其整体排除的上层规则。
+  - 按 `gitignore(5)` 逐级父目录排除语义重构匹配逻辑：修复白名单模式（`*` + `!*/` + `!*.md`）下否定目录规则 `!*/` 误把子目录普通文件全部反忽略的缺陷、修复 `!` 否定规则绕过已排除父目录的缺陷，以及 Windows/macOS 大小写不敏感路径匹配失配问题（20+ 复杂规则矩阵与原生 `git check-ignore` 零偏差）。
+- **增强 Python 虚拟环境与 `site-packages` 自动剪枝**：
+  - 将真实虚拟环境条件检测从精确名 `venv`/`env` 扩展至带前后缀的自定义命名（如 `.venv-gacha`、`venv-312`、`my-venv`、`env_prod`，均需实测存在 `pyvenv.cfg` 或 `activate` 脚本，绝不误伤 `src/env/`、`env-config/`、`environment/`），并将 `site-packages` 纳入默认排除目录。
+- **文档与版本同步**：将 `package.json`、`package-lock.json`、`plugin.json`、`DIFFATLAS_IDENTITY`、中英文 README 与 `docs/` 双语专题文档统一同步至 `0.2.1`，并补充说明子目录 `.gitignore` 继承规则及解析缓存仅驻留常驻 MCP 进程内存的边界。
+
+### English release notes
+
+- **Eliminated quadratic parser stalls across Python, C/C++, Vue/Svelte/Astro SFC, and TS/JS**:
+  - Fixed `O(L^2)` statement splitting in `src/core/py-import-parser.ts` caused by calling `buf.trim()` on every character inside multiline literals, replacing it with `O(L)` slice-chunk accumulation plus a `hasNonWs` flag, and removed overlapping quantifiers in the suite-header prefix regex; a single 250 KB Python dict file dropped from ~10.4 s to ~2–15 ms, and cold-scanning 1,770 Python files (including 15 × 150 KB dict files) completed in ~350–470 ms (~70 ms warm in-process).
+  - Replaced `chars.slice(lineStart, i).join('')` on every `"` in `src/core/cpp-import-parser.ts` with an in-place `O(L)` `#include`/`#import` prefix check (~7 ms on a 350 KB single-line string table).
+  - Narrowed leading statement-boundary whitespace from `\s*` to horizontal `[ \t]*` across TS/JS, SFC, Rust, JVM, and C# parsers so thousands of blanked template or block-comment lines never rescan quadratically (~1.48 s → ~18 ms on a 249 KB Vue SFC), and tuned `ImpactAnalyzer` async source-read batch size from `4` to `16`.
+- **Fixed subproject `.gitignore` inheritance and `gitignore(5)` matching parity**:
+  - `inspectWorkspaceFiles` and `GitignoreMatcher` now locate the enclosing Git root before walking directories so subproject `workspacePath` scans inherit root `.git/info/exclude`, root `.gitignore`, and intermediate ancestor `.gitignore` files — while safely skipping ancestor rules when the user explicitly selects a directory living inside an ignored parent (e.g., `out/_probe`).
+  - Reworked rule matching around per-ancestor evaluation to match `git check-ignore`: negated directory-only rules (`!*/`, `!docs/`) no longer un-ignore regular files inside subdirectories, `!` rules cannot resurrect files under an excluded parent directory, and case-insensitive platforms (`win32`/`darwin`) match rules case-insensitively.
+- **Expanded Python virtualenv & `site-packages` auto-pruning**:
+  - Generalized verified Python virtualenv detection (`pyvenv.cfg` / `Scripts/activate` / `bin/activate`) to cover prefixed/suffixed venv names such as `.venv-gacha`, `venv-312`, `my-venv`, and `env_prod` (without ever ignoring ordinary `src/env/`, `env-config/`, or `environment/` source folders) and added `site-packages` to `DEFAULT_IGNORED_DIRS`.
+- **Version & documentation sync**: bumped `package.json`, `package-lock.json`, `plugin.json`, `DIFFATLAS_IDENTITY`, bilingual READMEs, and `docs/` guides to `0.2.1`, clarifying enclosing `.gitignore` inheritance and in-memory Worker parse-cache scope.
+
+### 本地验证 / Local verification
+
+1. Windows x64（Node.js 24.19.0）执行 `npm run verify:global`：类型检查、单文件构建、12 个测试文件共 **79 项单元与回归测试**、**15 项洁净室自检**全部零警告通过；官方 Windows `agy.exe` 对暂存目录、`.zip` 归档包及零 `node_modules` 解压目录执行 `agy plugin validate --strict` 全部通过。Passed typecheck, build, 79 tests across 12 test files, 15 cleanroom self-audit checks, and `agy plugin validate --strict` on staging, release zip, and extracted zero-`node_modules` directories on Windows x64.
+2. 多轮对抗压测与真实 Windows Stdio 端到端验证：全部 8 大语言解析器在 250–350 KB 对抗单文件上均在 18 毫秒内完成；20+ 复杂 `.gitignore` 规则矩阵与真实 `git check-ignore` 零偏差；3.27 万磁盘文件模拟仓库根（含 2.5 万 `out/`、2,500 `.venv-gacha/`、5,000 被忽略 `tools/` 依赖）228 毫秒完成扫描，`tools/` 子目录正确继承根 `.gitignore` 126 毫秒完成，`out/_probe` 92 毫秒正常解析，3,909 文件 / 1,770 `.py`（含 15 × 150 KB 字典）冷扫 349 毫秒 / 同进程热扫 70 毫秒，20,005 有效文件 88 毫秒快速拦截返回 `WORKSPACE_TOO_LARGE`。非 Windows 桌面宿主机未经实机人工测试。Verified all 8 parsers (< 18 ms on 250–350 KB adversarial inputs), 0 mismatches vs `git check-ignore`, and full-stack Windows Stdio MCP scenarios; non-Windows desktop hosts remain untested on physical hardware.
+
+---
+
 ## [0.2.0] - 2026-12-12
 
 ### 中文更新说明

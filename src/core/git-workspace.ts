@@ -4,7 +4,7 @@ import { truncateUtf8Clean } from '../kit/mcp-shell.js';
 import { PathGuard, isSensitivePath, redactSecretsAndPaths, toFileUri, toPosixPath } from '../kit/path-guard.js';
 import { runCommandSafe } from '../kit/process-guard.js';
 import type { WorkspaceFileLanguage } from '../shared/languages.js';
-import { GitignoreMatcher } from './gitignore.js';
+import { GitignoreMatcher, findEnclosingGitRootSync } from './gitignore.js';
 import { checkWorkspaceSize, scanCheckpoint } from './scan-budget.js';
 
 export type GitFileStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed' | 'clean';
@@ -124,31 +124,6 @@ function sliceAfterNthSpace(str: string, spaces: number): string {
   return '';
 }
 
-/**
- * Pure filesystem upward walk (~0.03ms, ZERO child processes) to locate enclosing `.git` root
- * and compute monorepo subdirectory prefix (`gitSubPrefix`).
- */
-function findEnclosingGitRootSync(canonicalWorkspaceRoot: string): { gitTopLevel: string; gitSubPrefix: string } | null {
-  let cursor = canonicalWorkspaceRoot;
-  while (true) {
-    if (fs.existsSync(path.join(cursor, '.git'))) {
-      let realTop = cursor;
-      try {
-        realTop = fs.realpathSync.native(cursor);
-      } catch {
-        realTop = cursor;
-      }
-      const rel = toPosixPath(path.relative(realTop, canonicalWorkspaceRoot));
-      const escaped = rel === '..' || rel.startsWith('../');
-      const gitSubPrefix = rel && !escaped ? `${rel.replace(/\/+$/, '')}/` : '';
-      return { gitTopLevel: realTop, gitSubPrefix };
-    }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) return null;
-    cursor = parent;
-  }
-}
-
 function normalizeStatusKey(relPosix: string): string {
   return process.platform === 'win32' || process.platform === 'darwin' ? relPosix.toLowerCase() : relPosix;
 }
@@ -169,9 +144,13 @@ export async function inspectWorkspaceFiles(
   const guard = new PathGuard(workspaceRootInput);
   const root = guard.workspaceRoot;
 
+  // Locate enclosing Git root upfront (~0.03ms, zero subprocesses) so subproject scans inherit
+  // parent `.gitignore` rules during directory enumeration before Git or source reads ever run.
+  const gitCtx = findEnclosingGitRootSync(root);
+
   // Count and retain eligible paths in one pass. On oversized workspaces stop at
   // limit + 1, before Git, per-file stats or any dependency parsing.
-  const gitignore = new GitignoreMatcher(root);
+  const gitignore = new GitignoreMatcher(root, gitCtx);
   const candidates: string[] = [];
   const walk = async (dirAbs: string, prefix: string): Promise<void> => {
     await checkpoint();
@@ -208,7 +187,6 @@ export async function inspectWorkspaceFiles(
   let gitWarning: string | undefined;
   const gitStatusMap = new Map<string, { relPosix: string; status: GitFileStatus }>();
 
-  const gitCtx = findEnclosingGitRootSync(root);
   if (gitCtx) {
     const statusRes = await runCommandSafe(
       'git',

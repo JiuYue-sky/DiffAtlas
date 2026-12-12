@@ -2,7 +2,7 @@
 
 **语言 / Language**：**简体中文** | [English](./README.md)
 
-![Version](https://img.shields.io/badge/version-v0.2.0-blue)
+![Version](https://img.shields.io/badge/version-v0.2.1-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D6)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20_LTS-339933)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -34,7 +34,7 @@
 **1. 确定性 1～2 跳多语言影响图谱**
 - 纯 TypeScript + WASM 解析，**零 `node-gyp`、零原生编译**，三平台开箱即用
 - 覆盖 **TS/JS、Vue/Svelte/Astro、Python、Go、Rust、C/C++、Java/Kotlin、C#** 八大语言家族
-- 尊重嵌套 `.gitignore`、`tsconfig` 多项目引用、`go.mod replace`、Cargo 工作区等真实工程结构
+- 尊重上层仓库与嵌套 `.gitignore`（子包扫描自动继承）、Python 虚拟环境、`tsconfig` 多项目引用、`go.mod replace`、Cargo 工作区等真实工程结构
 - 每条依赖边都带 `file:line` 证据；动态加载与通配导入显式标为**低置信度**，不装作确定
 - 无 UI 环境下（CLI / 标准 MCP 客户端）自动降级为 Markdown 证据报告
 
@@ -76,7 +76,7 @@ agy plugin list
 插件默认装到 `~/.gemini/config/plugins/diffatlas/`，所有工作区与左侧全局栏都能唤起。
 
 **方式二：Release 离线包（不依赖 CLI）**
-下载 `diffatlas-plugin-v0.2.0.zip`（Windows）或 `.tar.gz`（macOS/Linux），校验 `.sha256` 后，把解压出的 `diffatlas/` 放进 `~/.gemini/config/plugins/`，再到 **Customizations > Installed** 确认就绪。
+下载 `diffatlas-plugin-v0.2.1.zip`（Windows）或 `.tar.gz`（macOS/Linux），校验 `.sha256` 后，把解压出的 `diffatlas/` 放进 `~/.gemini/config/plugins/`，再到 **Customizations > Installed** 确认就绪。
 
 **方式三：源码构建（开发者）**
 ```bash

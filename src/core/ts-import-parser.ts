@@ -666,8 +666,9 @@ export function parseTsJsImports(
 
   // 1. Static `import ... from '...'` and `export ... from '...'`
   // Strictly constrained binding syntax so semicolon-free (ASI) `export function foo() { ... }` can NEVER bridge to a later `from`.
+  // Use horizontal `[ \t]*` (not `\s*`) after `(?:^|[;\n}])` so thousands of blanked template/comment lines never scan quadratically.
   const boundedFromRe =
-    /(?:^|[;\n}])\s*(import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^;{}()=]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^;{}()=]*\}))?)\s*from\s*(['"])([^'"\n]+)\2/g;
+    /(?:^|[;\n}])[ \t]*(import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^;{}()=]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^;{}()=]*\}))?)\s*from\s*(['"])([^'"\n]+)\2/g;
   for (const m of code.matchAll(boundedFromRe)) {
     const keyword = m[1]!;
     const fullMatch = m[0];
@@ -706,7 +707,7 @@ export function parseTsJsImports(
   }
 
   // 2. Side-effect imports: `import './styles.css'`
-  const sideEffectRe = /(?:^|[;\n}])\s*import\s+(['"])([^'"\n]+)\1/g;
+  const sideEffectRe = /(?:^|[;\n}])[ \t]*import\s+(['"])([^'"\n]+)\1/g;
   for (const m of code.matchAll(sideEffectRe)) {
     const fullMatch = m[0];
     const idx = m.index ?? 0;

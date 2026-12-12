@@ -274,13 +274,13 @@ export function buildCSharpWorkspaceIndex(
     const declaredTypes = new Set<string>();
     const declReady = blankCSharpAttributes(masked);
     const typeRe =
-      /(?:^|[\n;{])\s*(?:(?:public|internal|private|protected|static|abstract|sealed|partial|readonly|ref|file|unsafe|new)\s+)*(?:record\s+(?:class|struct)|class|interface|struct|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+      /(?:^|[\n;{])[ \t]*(?:(?:public|internal|private|protected|static|abstract|sealed|partial|readonly|ref|file|unsafe|new)\s+)*(?:record\s+(?:class|struct)|class|interface|struct|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
     for (const tm of declReady.matchAll(typeRe)) {
       if (tm[1]) declaredTypes.add(tm[1]);
     }
     // Also index C# delegate declarations (`public delegate Task OrderHandler(...)`)
     const delegateRe =
-      /(?:^|[\n;{])\s*(?:(?:public|internal|private|protected|unsafe|new)\s+)*delegate\s+[A-Za-z0-9_<>.,?\[\] ]{1,120}\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/g;
+      /(?:^|[\n;{])[ \t]*(?:(?:public|internal|private|protected|unsafe|new)\s+)*delegate\s+[A-Za-z0-9_<>.,?\[\] ]{1,120}\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/g;
     for (const dm of declReady.matchAll(delegateRe)) {
       if (dm[1]) declaredTypes.add(dm[1]);
     }
