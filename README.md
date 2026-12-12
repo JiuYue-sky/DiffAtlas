@@ -2,7 +2,7 @@
 
 **Language / 语言**: **English** | [简体中文](./README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-v0.1.2-blue)
+![Version](https://img.shields.io/badge/version-v0.2.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D6)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20_LTS-339933)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -76,7 +76,7 @@ agy plugin list
 The plugin is installed to `~/.gemini/config/plugins/diffatlas/` by default, available in every workspace and in the left-hand `global` sidebar.
 
 **Option B: Release bundle (no CLI needed)**
-Download `diffatlas-plugin-v0.1.2.zip` (Windows) or `.tar.gz` (macOS/Linux), verify the `.sha256`, then drop the extracted `diffatlas/` into `~/.gemini/config/plugins/` and confirm it under **Customizations > Installed**.
+Download `diffatlas-plugin-v0.2.0.zip` (Windows) or `.tar.gz` (macOS/Linux), verify the `.sha256`, then drop the extracted `diffatlas/` into `~/.gemini/config/plugins/` and confirm it under **Customizations > Installed**.
 
 **Option C: build from source (developers)**
 ```bash
@@ -91,7 +91,7 @@ cd DiffAtlas && npm install && npm run verify
 
 - **File-level, not compiler-level**: the impact graph is static-analysis based; exact type checking and symbol renaming stay with the compiler / LSP
 - **The Time Machine only covers file-editing tools** (`write_file` / `edit_file` / `replace_file_content`); changes made by terminal commands are not snapshotted
-- **Very large monorepos** should be opened per sub-package to avoid a full scan in one shot
+- **Very large monorepos**: scans enforce a strict **20,000-file** ceiling (`DIFFATLAS_MAX_FILES`) and scan deadline (`DIFFATLAS_TOOL_TIMEOUT_MS`); open individual sub-packages via `workspacePath` instead of scanning an entire monorepo in one shot
 
 Full scope and known limitations: [SCOPE_AND_LIMITATIONS](./docs/SCOPE_AND_LIMITATIONS.md)
 

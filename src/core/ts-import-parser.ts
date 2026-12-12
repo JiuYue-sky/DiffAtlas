@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier, toPosixPath } from '../kit/path-guard.js';
 
 export type ImportEdgeKind =
@@ -483,14 +484,6 @@ function maskCommentsAndTemplates(source: string): MaskedSource {
   return { code: chars.join(''), lines };
 }
 
-function offsetToLineNumber(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 function resolveCandidateExact(clean: string, fileSet: ReadonlySet<string>): string | null {
   if (fileSet.has(clean)) return clean;
 
@@ -647,6 +640,7 @@ export function parseTsJsImports(
   caseInsensitiveMap?: ReadonlyMap<string, string>,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const { code, lines } = maskCommentsAndTemplates(sourceText);
   const results: ParsedImportRecord[] = [];
   const seenKeys = new Set<string>();
@@ -683,7 +677,7 @@ export function parseTsJsImports(
     const quoteEndRel = fullMatch.length;
     const quoteStartRel = fullMatch.lastIndexOf(quoteChar, quoteEndRel - 2);
     const specifier = extractRealLiteral(idx, quoteStartRel, quoteEndRel);
-    const line = offsetToLineNumber(sourceText, kwOffset);
+    const line = lineAt(kwOffset);
     const resolved = resolveTsJsSpecifier(sourceFilePosix, specifier, fileSet, tsConfig, caseInsensitiveMap);
 
     if (!resolved.isLocal) continue;
@@ -721,7 +715,7 @@ export function parseTsJsImports(
     const quoteStartRel = fullMatch.lastIndexOf(quoteChar, quoteEndRel - 2);
     const specifier = extractRealLiteral(idx, quoteStartRel, quoteEndRel);
     const importKwOffset = idx + fullMatch.indexOf('import');
-    const line = offsetToLineNumber(sourceText, importKwOffset);
+    const line = lineAt(importKwOffset);
     const resolved = resolveTsJsSpecifier(sourceFilePosix, specifier, fileSet, tsConfig, caseInsensitiveMap);
     if (!resolved.isLocal) continue;
     pushUnique({
@@ -743,7 +737,7 @@ export function parseTsJsImports(
     const afterParen = code.slice(idx + m[0].length);
     // Skip class/interface method declarations named `require(...) { ... }` or `require(...): T`
     if (/^\s*[:{]/.test(afterParen)) continue;
-    const line = offsetToLineNumber(sourceText, idx);
+    const line = lineAt(idx);
     const rawArgMasked = m[1]!.trim();
     const isQuoted =
       (rawArgMasked.startsWith("'") && rawArgMasked.endsWith("'")) ||
@@ -791,7 +785,7 @@ export function parseTsJsImports(
     const afterParen = code.slice(idx + m[0].length);
     // Skip TypeScript class/interface method declarations like `import(file: string): Promise<void>`
     if (/^\s*[:{]/.test(afterParen)) continue;
-    const line = offsetToLineNumber(sourceText, idx);
+    const line = lineAt(idx);
     const rawArgMasked = m[1]!.trim();
     const isSingleOrDoubleQuoted =
       (rawArgMasked.startsWith("'") && rawArgMasked.endsWith("'")) ||

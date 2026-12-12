@@ -47,25 +47,25 @@ agy plugin list
 2. Verify checksum:
    ```bash
    # macOS / Linux
-   shasum -a 256 -c diffatlas-plugin-v0.1.2.tar.gz.sha256
+   shasum -a 256 -c diffatlas-plugin-v0.2.0.tar.gz.sha256
    # or
-   sha256sum -c diffatlas-plugin-v0.1.2.tar.gz.sha256
+   sha256sum -c diffatlas-plugin-v0.2.0.tar.gz.sha256
    ```
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\diffatlas-plugin-v0.1.2.zip -Algorithm SHA256
-   Get-Content .\diffatlas-plugin-v0.1.2.zip.sha256
+   Get-FileHash .\diffatlas-plugin-v0.2.0.zip -Algorithm SHA256
+   Get-Content .\diffatlas-plugin-v0.2.0.zip.sha256
    ```
 3. Extract `diffatlas/` into `~/.gemini/config/plugins/`:
    ```bash
    # macOS / Linux
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf diffatlas-plugin-v0.1.2.tar.gz -C ~/.gemini/config/plugins
+   tar -xzf diffatlas-plugin-v0.2.0.tar.gz -C ~/.gemini/config/plugins
    ```
    ```powershell
    # Windows PowerShell
    New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-   Expand-Archive -Path .\diffatlas-plugin-v0.1.2.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+   Expand-Archive -Path .\diffatlas-plugin-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
    ```
 4. Confirm in Antigravity App under **Customizations > Installed** (no restart required for newly added plugins).
 
@@ -139,6 +139,9 @@ Add DiffAtlas as a standard Stdio MCP server in your client's MCP configuration 
    - Deterministic import-graph simulation applies to supported source languages (**TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, and C#**; see [Scope, Strengths & Limitations](./SCOPE_AND_LIMITATIONS.md)). Non-code files still support **Diff** preview, **fileView** jump, Context Pill attachment, and Time Machine snapshots.
 5. **Where are Time Machine snapshots and logs stored, and how do I clear them?**
    - All snapshots, preferences, and rotating `audit.jsonl` logs live strictly inside `${PLUGIN_DATA}` (or fallback `~/.gemini/antigravity-plugin-data/diffatlas/`). LRU eviction automatically caps storage at 50 checkpoints / 200 MiB per workspace, and you can delete that directory anytime to reset plugin data cleanly.
+6. **Workbench reports `WORKSPACE_TOO_LARGE` or `SCAN_TIMEOUT` on a large repository or slow filesystem**
+   - DiffAtlas rejects workspaces with more than **20,000 eligible files** before parsing so it never displays a silently incomplete dependency graph. Enter a smaller package folder in **Workspace path** (`workspacePath`) and click **Load workspace** (`targetFiles` only picks starting files for impact analysis).
+   - If a valid subproject times out on slow network/antivirus-scanned storage, set `"env": { "DIFFATLAS_TOOL_TIMEOUT_MS": "30000" }` (range `100`–`300000` ms; optional `"DIFFATLAS_MAX_FILES"` range `1`–`20000`) under `"diffatlas"` in `mcp_config.json` and restart the `diffatlas_diffatlas` MCP server.
 
 ---
 

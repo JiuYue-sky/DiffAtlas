@@ -5,8 +5,11 @@ import { PathGuard, isSensitivePath, redactSecretsAndPaths, toFileUri, toPosixPa
 import { runCommandSafe } from '../kit/process-guard.js';
 import type { WorkspaceFileLanguage } from '../shared/languages.js';
 import { GitignoreMatcher } from './gitignore.js';
+import { checkWorkspaceSize, scanCheckpoint } from './scan-budget.js';
 
 export type GitFileStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed' | 'clean';
+
+const STAT_BATCH_SIZE = 32;
 
 export interface WorkspaceFileNode {
   relativePath: string;
@@ -157,9 +160,47 @@ function normalizeStatusKey(relPosix: string): string {
 export async function inspectWorkspaceFiles(
   workspaceRootInput: string,
   maxFiles = 2_500,
+  options: { signal?: AbortSignal; strictLimit?: boolean } = {},
 ): Promise<WorkspaceSnapshotSummary> {
+  const start = performance.now();
+  const { signal, strictLimit } = options;
+  signal?.throwIfAborted();
+  const checkpoint = scanCheckpoint(signal);
   const guard = new PathGuard(workspaceRootInput);
   const root = guard.workspaceRoot;
+
+  // Count and retain eligible paths in one pass. On oversized workspaces stop at
+  // limit + 1, before Git, per-file stats or any dependency parsing.
+  const gitignore = new GitignoreMatcher(root);
+  const candidates: string[] = [];
+  const walk = async (dirAbs: string, prefix: string): Promise<void> => {
+    await checkpoint();
+    let entries: fs.Dir | fs.Dirent[];
+    try {
+      // Only legacy soft caps need a sorted lexical prefix. Stream large directories.
+      entries = strictLimit
+        ? await fs.promises.opendir(dirAbs, { bufferSize: 128 })
+        : (await fs.promises.readdir(dirAbs, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for await (const dirent of entries) {
+      await checkpoint();
+      if (!strictLimit && candidates.length >= maxFiles) break;
+      if (dirent.isSymbolicLink()) continue;
+      const relPosix = prefix + toPosixPath(dirent.name);
+      if (dirent.isDirectory()) {
+        if (gitignore.isIgnored(relPosix, true)) continue;
+        gitignore.loadNestedGitignore(relPosix);
+        await walk(path.join(dirAbs, dirent.name), relPosix + '/');
+      } else if (dirent.isFile() && !isSensitivePath(relPosix) && !gitignore.isIgnored(relPosix, false)) {
+        candidates.push(relPosix);
+        if (strictLimit) checkWorkspaceSize(candidates.length, maxFiles, start);
+      }
+    }
+  };
+  await walk(root, '');
+  signal?.throwIfAborted();
 
   let isGitRepo = false;
   let hasInitialCommit = false;
@@ -184,14 +225,20 @@ export async function inspectWorkspaceFiles(
         '--branch',
         '-z',
         '-uall',
+        '--',
+        '.',
       ],
       {
         cwd: root,
         timeoutMs: 3_500,
+        signal,
       },
     );
 
-    if (statusRes.exitCode === 0) {
+    signal?.throwIfAborted();
+    if (statusRes.outputTruncated) {
+      gitWarning = 'Git status exceeded the output limit. Scanned files without Git change information.';
+    } else if (statusRes.exitCode === 0) {
       isGitRepo = true;
       hasInitialCommit = true;
       const { gitSubPrefix } = gitCtx;
@@ -200,6 +247,7 @@ export async function inspectWorkspaceFiles(
       const tokens = statusRes.stdout.split('\0');
 
       for (let i = 0; i < tokens.length; i++) {
+        if (i % 128 === 0) await checkpoint();
         const entry = tokens[i];
         if (!entry) continue;
 
@@ -259,59 +307,33 @@ export async function inspectWorkspaceFiles(
     }
   }
 
-  const gitignore = new GitignoreMatcher(root);
   const collected: WorkspaceFileNode[] = [];
   const collectedKeySet = new Set<string>();
-  const walk = (dirAbs: string) => {
-    if (collected.length >= maxFiles) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dirAbs, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const dirent of entries) {
-      if (collected.length >= maxFiles) break;
-      if (dirent.isSymbolicLink()) continue;
-      const fullAbs = path.join(dirAbs, dirent.name);
-      const relPosix = toPosixPath(path.relative(root, fullAbs));
-      if (dirent.isDirectory()) {
-        if (gitignore.isIgnored(relPosix, true)) continue;
-        gitignore.loadNestedGitignore(relPosix);
-        walk(fullAbs);
-        continue;
-      }
-      if (!dirent.isFile()) continue;
-      if (gitignore.isIgnored(relPosix, false)) continue;
-      if (isSensitivePath(relPosix)) continue;
-      let sizeBytes = 0;
-      let mtimeMs = 0;
-      try {
-        const st = fs.statSync(fullAbs);
-        sizeBytes = st.size;
-        mtimeMs = st.mtimeMs;
-      } catch {
-        continue;
-      }
+  for (let offset = 0; offset < candidates.length; offset += STAT_BATCH_SIZE) {
+    await checkpoint();
+    const batch = candidates.slice(offset, offset + STAT_BATCH_SIZE);
+    const stats = await Promise.all(batch.map((file) => fs.promises.lstat(path.join(root, file)).catch(() => null)));
+    signal?.throwIfAborted();
+    for (const [index, relPosix] of batch.entries()) {
+      const st = stats[index];
+      if (!st?.isFile() || st.isSymbolicLink()) continue;
       const normKey = normalizeStatusKey(relPosix);
       collectedKeySet.add(normKey);
       collected.push({
         relativePath: relPosix,
-        fileUri: toFileUri(fullAbs),
-        sizeBytes,
-        mtimeMs,
+        fileUri: toFileUri(path.join(root, relPosix)),
+        sizeBytes: st.size,
+        mtimeMs: st.mtimeMs,
         gitStatus: gitStatusMap.get(normKey)?.status ?? 'clean',
         language: classifyLanguage(relPosix),
         isTestFile: detectTestFile(relPosix),
       });
     }
-  };
-
-  walk(root);
+  }
 
   // Include deleted tracked files AND any changed files skipped by `maxFiles` cap so reviewers never miss active changes
   for (const [normKey, { relPosix, status }] of gitStatusMap.entries()) {
+    await checkpoint();
     if (collectedKeySet.has(normKey)) continue;
     if (isSensitivePath(relPosix)) continue;
     const abs = path.join(root, relPosix);
@@ -345,6 +367,7 @@ export async function inspectWorkspaceFiles(
         // File vanished concurrently
       }
     }
+    if (strictLimit) checkWorkspaceSize(collected.length, maxFiles, start);
   }
 
   // Sort changed files first, then alphabetically
@@ -356,6 +379,7 @@ export async function inspectWorkspaceFiles(
   });
 
   const changedFilesCount = collected.filter((f) => f.gitStatus !== 'clean').length;
+  await checkpoint();
 
   return {
     workspaceRoot: toPosixPath(root),

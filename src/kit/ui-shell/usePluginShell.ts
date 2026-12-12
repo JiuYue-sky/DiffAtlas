@@ -19,6 +19,7 @@ export interface PluginShellState<TStructured> {
   isConnected: boolean;
   connectionError: string | null;
   toolError: string | null;
+  clearToolError: () => void;
   theme: 'light' | 'dark';
   themeOverride: 'system' | 'light' | 'dark';
   setThemeOverride: (next: 'system' | 'light' | 'dark') => void;
@@ -148,6 +149,7 @@ export function usePluginShell<TStructured extends Record<string, unknown>>(
     isConnected,
     connectionError: error ? error.message : null,
     toolError,
+    clearToolError: () => setToolError(null),
     theme,
     themeOverride,
     setThemeOverride,

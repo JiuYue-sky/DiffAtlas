@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier } from '../kit/path-guard.js';
 import type { ParsedImportRecord } from './ts-import-parser.js';
 
@@ -220,14 +221,6 @@ function stripKotlinBackticks(identOrPath: string): string {
   return identOrPath.replace(/`/g, '');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 /**
  * Indexes Java & Kotlin package declarations and top-level types across the workspace.
  */
@@ -307,6 +300,7 @@ export function parseJvmImports(
   jvmIndex: JvmWorkspaceIndex,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const masked = maskJvmCommentsAndStrings(sourceText, language === 'kotlin');
   const lines = sourceText.split(/\r?\n/);
   const results: ParsedImportRecord[] = [];
@@ -329,7 +323,7 @@ export function parseJvmImports(
     const spec = stripKotlinBackticks((m[1] ?? '').trim());
     if (!spec || JVM_EXTERNAL_PREFIXES.some((p) => spec.startsWith(p))) continue;
     const kwOffset = (m.index ?? 0) + m[0].indexOf('import');
-    const line = offsetToLine(sourceText, kwOffset);
+    const line = lineAt(kwOffset);
 
     if (spec.endsWith('.*')) {
       const pkgOrClass = spec.slice(0, -2);
@@ -404,7 +398,7 @@ export function parseJvmImports(
   );
   if (pkgMatch?.[1]) {
     const pkgName = pkgMatch[1].trim();
-    const pkgLine = offsetToLine(sourceText, (pkgMatch.index ?? 0) + pkgMatch[0].indexOf('package'));
+    const pkgLine = lineAt((pkgMatch.index ?? 0) + pkgMatch[0].indexOf('package'));
     const peers = (jvmIndex.packageToProdDecls.get(pkgName) ?? []).filter((d) => d.file !== sourceFilePosix);
     const bodyWithoutHeader = cleanMasked
       .replace(/(?:^|\n)[ \t]*package[ \t]+[^\n;]+;?/g, '\n')
@@ -437,7 +431,7 @@ export function parseJvmImports(
 
   // 3. Dynamic reflection (`Class.forName(...)`)
   for (const dm of masked.matchAll(/\bClass\.forName\s*\(/g)) {
-    const line = offsetToLine(sourceText, dm.index ?? 0);
+    const line = lineAt(dm.index ?? 0);
     pushUnique({
       sourceFile: sourceFilePosix,
       targetFile: null,

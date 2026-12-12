@@ -5,6 +5,32 @@
 
 ---
 
+## [0.2.0] - 2026-12-12
+
+### 中文更新说明
+
+- **严格工作区文件规模预算与前置拦截（`WORKSPACE_TOO_LARGE`）**：将原先默认 5,000 普通文件加 Git 变更追加的静默截断行为，升级为全入口统一的 **20,000 个待扫描文件硬上限**（包含已删除的受跟踪文件，可通过 `DIFFATLAS_MAX_FILES` 在 `1..20000` 范围内下调）。目录枚举改用流式 `fs.promises.opendir`，超限时在启动 Git 或解析源码前毫秒级返回可操作提示，引导将 `workspacePath` 指向具体子项目，并明确说明 `targetFiles` 仅用于指定影响分析起点；同时为 `git status` 增加 `-- .` 子包路径限定及输出超限降级提示。
+- **扫描超时配置、取消信号传导与解析工作线程隔离（`SCAN_TIMEOUT`）**：支持通过 `DIFFATLAS_TOOL_TIMEOUT_MS`（`100..300000` 毫秒）自定义扫描熔断上限；主线程 `withTimeoutCircuitBreaker` 将 `AbortSignal` 全链路传导至目录遍历、`git` 子进程树终止、异步文件读取、协作式时间片检查点以及最多 2 并发的 `StdioImpactAnalyzer` 工作线程池。当同步索引或磁盘读取卡死触发超时时，立即终止对应 Worker 线程，保证 Stdio 主线程持续响应后续请求，且绝不将未完成或超时的半截结果写入解析缓存与热缓存；并发共享扫描采用引用计数（`joinScan`），仅在最后一个等待方取消或超时时才中止底层扫描。
+- **扫描热点性能优化**：为 TS/JS、Vue/Svelte/Astro、Go、Rust、C/C++、Java/Kotlin、C# 解析器统一引入单遍递增的 `createLineLookup` 行号游标，消除大单文件多处导入时的重复前缀扫描；低置信度与未解析导入告警在达到展示上限（40 条）后立即停止收集，消除海量未解析引用热扫描时的平方级去重阻塞。
+- **面板超时协同、错误恢复与双语提示完善**：服务端渲染 `ui://diffatlas/app.html` 时动态注入 `<meta name="diffatlas-scan-request-ms">`（服务端超时 + 2,000 毫秒余量），确保面板优先展示服务端返回的结构化可操作提示而非客户端通用 RPC 超时；初始工具报错后阻止面板自动重复重扫，切换到有效子项目时自动清除旧错误卡片；新增 `WORKSPACE_TOO_LARGE`、`SCAN_TIMEOUT` 与 Git 状态输出超限提示的中英文即时往返翻译，同时保持 CLI / 模型侧英文诊断原文不变。
+- **文档与版本同步**：`package.json`、`plugin.json`、插件身份常量、中英文 README 及 `docs/` 下的适用边界、安装排错、架构设计与发版指南统一升级至 `0.2.0`。
+
+### English release notes
+
+- **Strict workspace file budget & fast pre-parse rejection (`WORKSPACE_TOO_LARGE`)**: replaced the previous 5,000-file soft cap with a strict **20,000-eligible-file ceiling** across all scan entrypoints (including deleted tracked files, configurable downward via `DIFFATLAS_MAX_FILES` in `1..20000`). Directory enumeration streams via `fs.promises.opendir` and rejects oversized workspaces with an actionable `WORKSPACE_TOO_LARGE` error before spawning Git or reading source files, advising users to set `workspacePath` to a subproject (`targetFiles` only selects starting points for analysis). Scoped `git status` to `-- .` and added clean degradation when Git status output exceeds capture limits.
+- **Configurable scan deadlines, end-to-end cancellation & worker-thread parser isolation (`SCAN_TIMEOUT`)**: added `DIFFATLAS_TOOL_TIMEOUT_MS` (`100..300000` ms) and wired `AbortSignal` propagation through `withTimeoutCircuitBreaker`, directory enumeration, `git` process-tree termination, `fs.promises.readFile`, cooperative event-loop checkpoints, and a bounded 2-worker `StdioImpactAnalyzer` pool. Timed-out synchronous parser workers are terminated immediately so MCP stdio stays responsive and interrupted runs never commit partial entries to parse or warm caches. Shared in-flight scans track active waiters (`joinScan`) and abort only when the last caller leaves.
+- **Parser & warm-scan performance**: replaced repeated prefix newline scans across TS/JS, SFC, Go, Rust, C/C++, JVM, and C# parsers with a forward-cursor `createLineLookup`, and capped unresolved/low-confidence warning collection at the 40-item display budget instead of running quadratic `.some()` deduplication across tens of thousands of unresolved edges.
+- **UI deadline coordination, post-error recovery & bilingual notices**: `ui://diffatlas/app.html` now receives `<meta name="diffatlas-scan-request-ms">` (`server timeout + 2,000 ms`) so the workbench surfaces actionable server errors before tripping its own client timeout; initial tool errors suppress duplicate auto-bootstrap scans and clear automatically once a valid subproject loads; added live `EN <-> 中文` translations for `WORKSPACE_TOO_LARGE`, `SCAN_TIMEOUT`, and Git output-limit notices while keeping CLI/model output in English.
+- **Version & documentation sync**: bumped `package.json`, `plugin.json`, `DIFFATLAS_IDENTITY`, bilingual READMEs, and `docs/` guides to `0.2.0`.
+
+### 本地验证 / Local verification
+
+1. Windows x64（Node.js 24.19.0）执行 `npm run verify` 与 `npm run verify:global`：类型检查、单文件打包、11 个测试文件共 **73 项单元与集成测试**、**15 项洁净室自检**全部零警告通过；官方 Windows `agy.exe`（`1.5.21`）对暂存目录、`.zip` 归档包及零 `node_modules` 解压目录执行 `agy plugin validate --strict` 全部通过。Passed typecheck, build, 73 tests, 15 cleanroom self-audit checks, and `agy plugin validate --strict` across staging, archive, and extracted global directories on Windows x64.
+2. 零依赖全局候选包真实 Windows Stdio 复测：NTFS 20,005 文件目录在 4 个扫描入口均于 73–102 毫秒内返回 `WORKSPACE_TOO_LARGE`，紧接同一连接查询子项目立即恢复；同步阻塞超时实验在阻塞期间 Stdio `listTools` 5 毫秒响应，超时熔断后阻塞 Worker 被终止且后续请求（`cacheHit: false` → `cacheHit: true`）无脏缓存正常执行。3,500 文件 / 63,000 未解析引用的热扫描由约 8.1 秒降至约 73 毫秒。Verified 20,005-file fast rejection, worker termination on timeout, post-timeout continued requests on the same stdio connection, and 73 ms warm scans on 3,500-file unresolved-import stress fixtures.
+3. Windows Antigravity 内置 Chromium WebView 面板实机交互验证：覆盖宿主触发与面板内手动触发的 `WORKSPACE_TOO_LARGE`、`SCAN_TIMEOUT`、不重载页面切换子项目并继续执行 `Simulate Impact` 请求，以及中英文提示原地往返切换，全程零控制台错误。非 Windows 桌面宿主机未经实机人工测试。Verified live WebView UI error prompts, post-timeout recovery without page reload, `Simulate Impact`, and live EN/ZH notice switching with zero console errors; non-Windows desktop hosts remain untested on physical hardware.
+
+---
+
 ## [0.1.2] - 2026-12-01
 
 ### 中文更新说明

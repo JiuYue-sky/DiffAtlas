@@ -15,6 +15,7 @@ import { buildGoWorkspaceIndex, parseGoImports } from './go-import-parser.js';
 import { buildJvmWorkspaceIndex, parseJvmImports } from './jvm-import-parser.js';
 import { parsePythonImports } from './py-import-parser.js';
 import { buildRustWorkspaceIndex, parseRustImports } from './rust-import-parser.js';
+import { checkWorkspaceSize, MAX_WORKSPACE_FILES, scanCheckpoint } from './scan-budget.js';
 import { parseSfcImports } from './sfc-import-parser.js';
 import {
   loadTsConfigPaths,
@@ -74,6 +75,7 @@ export interface DiffImpactReport extends Record<string, unknown> {
   isGitRepo: boolean;
   hasInitialCommit: boolean;
   branchName: string | null;
+  gitWarning?: string;
   scanDurationMs: number;
   totalIndexedCodeFiles: number;
   totalGraphEdges: number;
@@ -100,7 +102,8 @@ interface CachedFileParse {
 
 const MAX_PARSABLE_CODE_FILE_BYTES = 1024 * 1024; // 1 MiB safety limit per source file
 const SOURCE_READ_BATCH_SIZE = 4;
-const MAX_PARSE_CACHE_ENTRIES = 10_000;
+const MAX_PARSE_CACHE_ENTRIES = MAX_WORKSPACE_FILES;
+const MAX_WARNINGS = 40;
 
 function normalizeStemForTestMatch(relPosix: string): string {
   const base = path.posix.basename(relPosix);
@@ -134,16 +137,23 @@ export class ImpactAnalyzer {
       targetFiles?: readonly string[];
       /** Optional pre-scanned workspace summary to eliminate duplicate git/disk scans */
       precomputedWorkspace?: WorkspaceSnapshotSummary;
-      /** Max files to scan (default: 5,000) */
+      /** Reject oversized workspaces instead of publishing a partial dependency graph. */
       maxFiles?: number;
+      signal?: AbortSignal;
       /** Scope drift alert threshold (default: 10 changed files) */
       driftThresholdFiles?: number;
     },
   ): Promise<DiffImpactReport> {
     const t0 = performance.now();
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const checkpoint = scanCheckpoint(signal);
+    const maxFiles = options?.maxFiles ?? MAX_WORKSPACE_FILES;
     const guard = new PathGuard(workspaceRootInput);
     const wsSummary =
-      options?.precomputedWorkspace ?? (await inspectWorkspaceFiles(guard.workspaceRoot, options?.maxFiles ?? 5_000));
+      options?.precomputedWorkspace ?? (await inspectWorkspaceFiles(guard.workspaceRoot, maxFiles, { signal, strictLimit: true }));
+    await checkpoint();
+    checkWorkspaceSize(wsSummary.files.length, maxFiles, t0);
     const rootTsConfig = loadTsConfigPaths(guard.workspaceRoot);
 
     const fileNodeMap = new Map<string, WorkspaceFileNode>();
@@ -160,6 +170,7 @@ export class ImpactAnalyzer {
     let hasCppFiles = false;
 
     for (const node of wsSummary.files) {
+      await checkpoint();
       fileNodeMap.set(node.relativePath, node);
       allFileSet.add(node.relativePath);
       if (caseInsensitiveFileMap && node.gitStatus !== 'deleted') {
@@ -207,6 +218,7 @@ export class ImpactAnalyzer {
     // Load any monorepo package-level `tsconfig.json` / `jsconfig.json` (sorted deepest-prefix-first)
     const scopedTsConfigs: Array<{ dirPrefix: string; config: TsConfigPathConfig }> = [];
     for (const dirRel of Array.from(nestedTsConfigDirs).sort((a, b) => b.length - a.length)) {
+      await checkpoint();
       const cfg = loadTsConfigPaths(guard.workspaceRoot, dirRel);
       if (cfg.baseUrlRel !== null || cfg.paths.length > 0) {
         scopedTsConfigs.push({ dirPrefix: `${dirRel}/`, config: cfg });
@@ -245,7 +257,7 @@ export class ImpactAnalyzer {
     const forwardEdges = new Map<string, ParsedImportRecord[]>();
     const reverseEdges = new Map<string, ParsedImportRecord[]>();
     const allResolvedEdges: ParsedImportRecord[] = [];
-    const unresolvedByFile = new Map<string, ParsedImportRecord[]>();
+    const pendingParses = new Map<string, CachedFileParse>();
 
     const cachePrefix = `${guard.workspaceRoot}::`;
     const filesToIndex = wsSummary.files.filter(
@@ -255,6 +267,7 @@ export class ImpactAnalyzer {
         node.sizeBytes <= MAX_PARSABLE_CODE_FILE_BYTES,
     );
     const loadSource = async (node: WorkspaceFileNode) => {
+      signal?.throwIfAborted();
       const cacheKey = `${cachePrefix}${node.relativePath}`;
       const cached = this.fileParseCache.get(cacheKey);
       if (
@@ -267,18 +280,21 @@ export class ImpactAnalyzer {
         return { node, cacheKey, imports: cached.imports };
       }
       try {
-        const text = await fs.promises.readFile(path.join(guard.workspaceRoot, node.relativePath), 'utf8');
+        const text = await fs.promises.readFile(path.join(guard.workspaceRoot, node.relativePath), { encoding: 'utf8', signal });
         return { node, cacheKey, text };
       } catch {
+        signal?.throwIfAborted();
         // A file may disappear between the workspace listing and the read.
         return null;
       }
     };
 
     for (let start = 0; start < filesToIndex.length; start += SOURCE_READ_BATCH_SIZE) {
+      await checkpoint();
       const batch = filesToIndex.slice(start, start + SOURCE_READ_BATCH_SIZE);
       // Overlap disk reads, then update the graph and its cache in workspace order.
       for (const source of await Promise.all(batch.map(loadSource))) {
+        await checkpoint();
         if (!source) continue;
         const { node, cacheKey } = source;
         let parsed: ParsedImportRecord[];
@@ -329,11 +345,7 @@ export class ImpactAnalyzer {
               );
               break;
           }
-          if (this.fileParseCache.size >= MAX_PARSE_CACHE_ENTRIES) {
-            const oldestKey = this.fileParseCache.keys().next().value;
-            if (oldestKey) this.fileParseCache.delete(oldestKey);
-          }
-          this.fileParseCache.set(cacheKey, {
+          pendingParses.set(cacheKey, {
             mtimeMs: node.mtimeMs,
             size: node.sizeBytes,
             topologyHash,
@@ -348,10 +360,6 @@ export class ImpactAnalyzer {
             const rev = reverseEdges.get(edge.targetFile) ?? [];
             rev.push(edge);
             reverseEdges.set(edge.targetFile, rev);
-          } else if (!edge.targetFile) {
-            const list = unresolvedByFile.get(edge.sourceFile) ?? [];
-            list.push(edge);
-            unresolvedByFile.set(edge.sourceFile, list);
           }
         }
       }
@@ -364,6 +372,7 @@ export class ImpactAnalyzer {
     if (options?.targetFiles && options.targetFiles.length > 0) {
       seedSource = 'explicit_targets';
       for (const rawTarget of options.targetFiles) {
+        await checkpoint();
         try {
           const resolved = guard.resolvePath(rawTarget);
           if (resolved.relativePath) {
@@ -451,6 +460,7 @@ export class ImpactAnalyzer {
 
     const graphNodes: ImpactGraphNode[] = [];
     for (const [relPath, tierInfo] of activeNodeTiers.entries()) {
+      await checkpoint();
       const meta = fileNodeMap.get(relPath);
       const absPath = path.join(guard.workspaceRoot, relPath);
       graphNodes.push({
@@ -585,15 +595,19 @@ export class ImpactAnalyzer {
     }
 
     // Naming-convention test matching for changed & 1-hop modules
-    const allTestNodes = wsSummary.files.filter((f) => f.isTestFile);
+    const unmatchedTests = wsSummary.files
+      .filter((f) => f.isTestFile && !recommendedTestsMap.has(f.relativePath))
+      .map((node) => ({ node, stem: normalizeStemForTestMatch(node.relativePath) }))
+      .filter(({ stem }) => stem.length >= 3);
     const affectedModules = [...changedFiles, ...Array.from(hop1Set)];
     for (const modPath of affectedModules) {
+      if (unmatchedTests.length === 0) break;
+      await checkpoint();
       const modStem = normalizeStemForTestMatch(modPath);
       if (modStem.length < 3) continue;
-      for (const tNode of allTestNodes) {
+      for (const { node: tNode, stem: testStem } of unmatchedTests) {
         if (recommendedTestsMap.has(tNode.relativePath)) continue;
-        const testStem = normalizeStemForTestMatch(tNode.relativePath);
-        if (testStem.length >= 3 && (testStem === modStem || testStem.includes(modStem) || modStem.includes(testStem))) {
+        if (testStem.includes(modStem) || modStem.includes(testStem)) {
           addRecommendedTest({
             testFile: tNode.relativePath,
             fileUri: tNode.fileUri,
@@ -609,10 +623,12 @@ export class ImpactAnalyzer {
     // Collect Low-Confidence Warnings (dynamic imports / unresolved local specifiers in changed or 1-hop files)
     const lowConfidenceWarnings: LowConfidenceWarning[] = [];
     const warningFocusFiles = changedFiles.length > 0 ? new Set([...changedFiles, ...hop1Set]) : null;
-    for (const [src, edges] of forwardEdges.entries()) {
+    // Unresolved imports already appear in the forward lists. Stop at the display
+    // budget instead of rechecking every unresolved edge against all warnings.
+    warnings: for (const [src, edges] of forwardEdges.entries()) {
       if (warningFocusFiles && !warningFocusFiles.has(src)) continue;
       for (const e of edges) {
-        if (e.confidence === 'low') {
+        if (e.confidence === 'low' || !e.targetFile) {
           lowConfidenceWarnings.push({
             sourceFile: e.sourceFile,
             line: e.line,
@@ -621,25 +637,7 @@ export class ImpactAnalyzer {
             snippet: e.snippet,
             note: e.note ?? 'Dynamic or unresolved dependency — manual verification recommended.',
           });
-        }
-      }
-    }
-    for (const [src, unres] of unresolvedByFile.entries()) {
-      if (warningFocusFiles && !warningFocusFiles.has(src)) continue;
-      for (const e of unres) {
-        if (
-          !lowConfidenceWarnings.some(
-            (w) => w.sourceFile === e.sourceFile && w.line === e.line && w.specifier === e.specifier,
-          )
-        ) {
-          lowConfidenceWarnings.push({
-            sourceFile: e.sourceFile,
-            line: e.line,
-            specifier: e.specifier,
-            kind: e.kind,
-            snippet: e.snippet,
-            note: e.note ?? 'Unresolved import specifier.',
-          });
+          if (lowConfidenceWarnings.length >= MAX_WARNINGS) break warnings;
         }
       }
     }
@@ -659,6 +657,14 @@ export class ImpactAnalyzer {
           ? `Cross-module drift notice: changes span ${touchedTopDirs.size} distinct top-level directories (${Array.from(touchedTopDirs).slice(0, 5).map((d) => sanitizeUntrustedIdentifier(d, 40)).join(', ')}). Verify cross-boundary impact.`
           : null;
 
+    // Publish only a completed scan. An interrupted one must not evict good entries.
+    await checkpoint();
+    for (const [key, value] of pendingParses) {
+      this.fileParseCache.set(key, value);
+      if (this.fileParseCache.size > MAX_PARSE_CACHE_ENTRIES) {
+        this.fileParseCache.delete(this.fileParseCache.keys().next().value!);
+      }
+    }
     const scanDurationMs = Math.round((performance.now() - t0) * 100) / 100;
 
     return {
@@ -667,6 +673,7 @@ export class ImpactAnalyzer {
       isGitRepo: wsSummary.isGitRepo,
       hasInitialCommit: wsSummary.hasInitialCommit,
       branchName: wsSummary.branchName,
+      ...(wsSummary.gitWarning ? { gitWarning: wsSummary.gitWarning } : {}),
       scanDurationMs,
       totalIndexedCodeFiles: filesToIndex.length,
       totalGraphEdges: allResolvedEdges.length,
@@ -675,7 +682,7 @@ export class ImpactAnalyzer {
       directImpactedFiles: Array.from(hop1Set).sort(),
       indirectImpactedFiles: Array.from(hop2Set).sort(),
       recommendedTests: Array.from(recommendedTestsMap.values()),
-      lowConfidenceWarnings: lowConfidenceWarnings.slice(0, 40),
+      lowConfidenceWarnings,
       nodes: finalNodes,
       edges: graphEdges.slice(0, 260),
       unbornGitRepo,
@@ -695,6 +702,9 @@ export function formatImpactReportMarkdown(report: DiffImpactReport): string {
     `- **Blast Radius**: **${report.changedFiles.length}** changed · **${report.directImpactedFiles.length}** direct (1-hop) · **${report.indirectImpactedFiles.length}** indirect (2-hop) · **${report.recommendedTests.length}** recommended test(s)`,
   ];
 
+  if (report.gitWarning) {
+    lines.push(`- **Git**: ${sanitizeUntrustedIdentifier(report.gitWarning, 240)}`);
+  }
   if (report.scopeDriftWarning) {
     lines.push(`- **Drift Alert**: ${report.scopeDriftWarning}`);
   }

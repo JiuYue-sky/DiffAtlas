@@ -10,9 +10,10 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@model
 import { z } from 'zod';
 import { readSafeFileChunk } from './chunk-channel.js';
 import { PathGuard, redactSecretsAndPaths } from './path-guard.js';
-import { withTimeoutCircuitBreaker } from './process-guard.js';
+import { ToolTimeoutError, withTimeoutCircuitBreaker } from './process-guard.js';
 import { PluginStateStore, resolvePluginRuntimePaths } from './runtime-paths.js';
 import {
+  ActionableToolError,
   AntigravityEntrypoint,
   DualSurfacePayload,
   PathGuardError,
@@ -28,7 +29,12 @@ export const MAX_TRAJECTORY_TOTAL_BYTES = 768 * 1024;
 /** Hard 10 MiB MCP Apps HTML resource ceiling */
 export const MAX_UI_HTML_BYTES = 10 * 1024 * 1024;
 
-export interface ModelAppToolRegistration<TSchema extends z.ZodType> {
+interface ToolDeadline {
+  timeoutMs?: number;
+  timeoutError?: (error: ToolTimeoutError) => ActionableToolError;
+}
+
+export interface ModelAppToolRegistration<TSchema extends z.ZodType> extends ToolDeadline {
   name: string;
   title: string;
   description: string;
@@ -37,23 +43,22 @@ export interface ModelAppToolRegistration<TSchema extends z.ZodType> {
   entrypoints?: readonly AntigravityEntrypoint[];
   /** Defaults to `['model', 'app']` */
   visibility?: readonly ToolVisibilitySurface[];
-  /** Per-call execution circuit-breaker timeout (default: 10,000ms) */
-  timeoutMs?: number;
   handler: (
     args: z.infer<TSchema>,
     ctx: ServerContext,
+    signal: AbortSignal,
   ) => Promise<DualSurfacePayload<Record<string, unknown>>> | DualSurfacePayload<Record<string, unknown>>;
 }
 
-export interface AppOnlyToolRegistration<TSchema extends z.ZodType> {
+export interface AppOnlyToolRegistration<TSchema extends z.ZodType> extends ToolDeadline {
   name: string;
   title: string;
   description: string;
   inputSchema: TSchema;
-  timeoutMs?: number;
   handler: (
     args: z.infer<TSchema>,
     ctx: ServerContext,
+    signal: AbortSignal,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
@@ -117,7 +122,18 @@ export function enforceTrajectoryBudget(
   };
 }
 
-function formatSafeToolError(err: unknown): CallToolResult {
+function formatSafeToolError(error: unknown, deadline: ToolDeadline): CallToolResult {
+  const err = error instanceof ToolTimeoutError && deadline.timeoutError ? deadline.timeoutError(error) : error;
+  if (err instanceof ActionableToolError) {
+    const message = redactSecretsAndPaths(err.message);
+    const suggestion = redactSecretsAndPaths(err.suggestion);
+    const text = `${message} ${suggestion}`;
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `Error: ${text}` }],
+      structuredContent: { code: err.code, error: text, message, suggestion, observed: err.observed },
+    };
+  }
   const rawMsg =
     err instanceof PathGuardError
       ? `[${err.code}] ${err.message}`
@@ -149,6 +165,7 @@ export class McpPluginShell {
   public readonly paths: PluginRuntimePaths;
   public readonly stateStore: PluginStateStore;
   public readonly server: McpServer;
+  private readonly renderUiHtml: (html: string) => string;
   private defaultWorkspaceResolver?: () => Promise<string | null> | string | null;
   private cachedHtmlBundle: { path: string; mtimeMs: number; size: number; text: string } | null = null;
 
@@ -158,9 +175,11 @@ export class McpPluginShell {
       argv?: readonly string[];
       env?: NodeJS.ProcessEnv;
       fallbackRoot?: string;
+      renderUiHtml?: (html: string) => string;
     },
   ) {
     this.identity = identity;
+    this.renderUiHtml = options?.renderUiHtml ?? ((html) => html);
     this.paths = resolvePluginRuntimePaths(
       identity,
       options?.argv,
@@ -219,7 +238,7 @@ export class McpPluginShell {
         ) {
           htmlText = this.cachedHtmlBundle.text;
         } else {
-          htmlText = fs.readFileSync(htmlPath, 'utf8');
+          htmlText = this.renderUiHtml(fs.readFileSync(htmlPath, 'utf8'));
           this.cachedHtmlBundle = { path: htmlPath, mtimeMs: stat.mtimeMs, size: stat.size, text: htmlText };
         }
         return {
@@ -254,7 +273,7 @@ export class McpPluginShell {
       if (!fs.existsSync(htmlPath)) return;
       const stat = fs.statSync(htmlPath);
       if (stat.size === 0 || stat.size > MAX_UI_HTML_BYTES) return;
-      const htmlText = fs.readFileSync(htmlPath, 'utf8');
+      const htmlText = this.renderUiHtml(fs.readFileSync(htmlPath, 'utf8'));
       this.cachedHtmlBundle = { path: htmlPath, mtimeMs: stat.mtimeMs, size: stat.size, text: htmlText };
     } catch {
       // Best-effort prewarm only
@@ -294,7 +313,8 @@ export class McpPluginShell {
           const res = await withTimeoutCircuitBreaker(
             reg.name,
             reg.timeoutMs ?? 10_000,
-            async () => await reg.handler(args as z.infer<TSchema>, ctx),
+            async (signal) => reg.handler(args as z.infer<TSchema>, ctx, signal),
+            ctx.mcpReq.signal,
           );
           const clampedText = clampModelText(res.summaryMarkdown);
           const safeStructured = enforceTrajectoryBudget(clampedText, res.structuredContent);
@@ -304,7 +324,7 @@ export class McpPluginShell {
             structuredContent: safeStructured,
           };
         } catch (err) {
-          return formatSafeToolError(err);
+          return formatSafeToolError(err, reg);
         }
       },
     );
@@ -333,14 +353,15 @@ export class McpPluginShell {
           const structured = await withTimeoutCircuitBreaker(
             reg.name,
             reg.timeoutMs ?? 8_000,
-            async () => await reg.handler(args as z.infer<TSchema>, ctx),
+            async (signal) => reg.handler(args as z.infer<TSchema>, ctx, signal),
+            ctx.mcpReq.signal,
           );
           return {
             content: [{ type: 'text', text: 'OK' }],
             structuredContent: structured,
           };
         } catch (err) {
-          return formatSafeToolError(err);
+          return formatSafeToolError(err, reg);
         }
       },
     );

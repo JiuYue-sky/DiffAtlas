@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { z } from 'zod';
 import { McpPluginShell } from '../kit/mcp-shell.js';
+import { withTimeoutCircuitBreaker } from '../kit/process-guard.js';
 import { PathGuard, fromFileUri, toPosixPath } from '../kit/path-guard.js';
 import { getSingleFileUnifiedDiff, inspectWorkspaceFiles } from '../core/git-workspace.js';
 import { ImpactAnalyzer, formatImpactReportMarkdown } from '../core/impact-analyzer.js';
 import { SnapshotEngine } from '../core/snapshot-engine.js';
+import { scanBudget, scanTimeoutError } from '../core/scan-budget.js';
 import { DIFFATLAS_IDENTITY } from '../shared/identity.js';
+import { serveImpactJobs, StdioImpactAnalyzer } from './impact-worker.js';
 
 function detectWorkspaceFromPluginRoot(pluginRoot: string): string | null {
   // Matches `<workspace>/.agents/plugins/<dir>` (or `.agent`, `_agents`, `_agent`)
@@ -34,21 +38,53 @@ interface ComputedWorkspaceBundle {
   computedAtMs: number;
 }
 
+interface InFlightScan {
+  controller: AbortController;
+  promise: Promise<ComputedWorkspaceBundle>;
+  waiters: number;
+}
+
+// Each MCP request has its own deadline. A shared scan lives until its last
+// interested caller leaves, even if the caller that started it timed out.
+async function joinScan(scan: InFlightScan, signal: AbortSignal): Promise<ComputedWorkspaceBundle> {
+  scan.waiters++;
+  const leave = () => {
+    if (--scan.waiters === 0) scan.controller.abort();
+  };
+  signal.addEventListener('abort', leave, { once: true });
+  try {
+    const result = await scan.promise;
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', leave);
+    if (!signal.aborted) scan.waiters--;
+  }
+}
+
 export function createDiffAtlasServer(options?: {
   argv?: readonly string[];
   env?: NodeJS.ProcessEnv;
   fallbackRoot?: string;
+  impactAnalyzer?: ImpactAnalyzer;
 }): {
   shell: McpPluginShell;
   snapshotEngine: SnapshotEngine;
   impactAnalyzer: ImpactAnalyzer;
   prewarm: () => Promise<void>;
 } {
-  const shell = new McpPluginShell(DIFFATLAS_IDENTITY, options);
+  const budget = scanBudget(options?.env ?? process.env);
+  const scanDeadline = { timeoutMs: budget.timeoutMs, timeoutError: scanTimeoutError };
+  // Give the app time to receive the actionable error before its own request times out.
+  const appRequestMs = (budget.timeoutMs ?? 8_000) + 2_000;
+  const shell = new McpPluginShell(DIFFATLAS_IDENTITY, {
+    ...options,
+    renderUiHtml: (html) => html.replace('__DIFFATLAS_SCAN_REQUEST_MS__', String(appRequestMs)),
+  });
   const snapshotEngine = new SnapshotEngine(shell.paths.dataDir, shell.paths.auditLogPath);
-  const impactAnalyzer = new ImpactAnalyzer();
+  const impactAnalyzer = options?.impactAnalyzer ?? new ImpactAnalyzer();
 
-  const inFlightScans = new Map<string, Promise<ComputedWorkspaceBundle>>();
+  const inFlightScans = new Map<string, InFlightScan>();
   const warmScanCache = new Map<string, ComputedWorkspaceBundle>();
   const WARM_CACHE_TTL_MS = 2_500;
 
@@ -57,11 +93,11 @@ export function createDiffAtlasServer(options?: {
   const injectedPluginRoot = (options?.env ?? process.env).PLUGIN_ROOT;
   const hostLaunchedPlugin = isGlobalInstall || Boolean(injectedPluginRoot && isSameDirectory(injectedPluginRoot, shell.paths.pluginRoot));
 
-  const queryHostWorkspacePaths = async (): Promise<string[]> => {
+  const queryHostWorkspacePaths = async (signal?: AbortSignal): Promise<string[]> => {
     if (!shell.server.server.getClientCapabilities()?.roots) return [];
     const paths: string[] = [];
     try {
-      const { roots } = await shell.server.server.listRoots(undefined, { timeout: 500 });
+      const { roots } = await shell.server.server.listRoots(undefined, { timeout: 500, signal });
       for (const { uri } of roots) {
         const candidate = fromFileUri(uri);
         if (!candidate) continue;
@@ -78,8 +114,9 @@ export function createDiffAtlasServer(options?: {
     return paths;
   };
 
-  const resolveActiveWorkspace = async (explicitWorkspace?: string) => {
-    const hostWorkspacePaths = explicitWorkspace === undefined ? await queryHostWorkspacePaths() : [];
+  const resolveActiveWorkspace = async (explicitWorkspace?: string, signal?: AbortSignal) => {
+    const hostWorkspacePaths = explicitWorkspace === undefined ? await queryHostWorkspacePaths(signal) : [];
+    signal?.throwIfAborted();
     let candidate: string | null;
     if (explicitWorkspace !== undefined) {
       candidate = fromFileUri(explicitWorkspace.trim()) ?? explicitWorkspace.trim();
@@ -105,14 +142,16 @@ export function createDiffAtlasServer(options?: {
 
   const getOrComputeWorkspaceBundle = async (
     activeWorkspace: string,
+    caller: AbortSignal,
     targetFiles?: readonly string[],
     forceRefresh = false,
   ): Promise<{ bundle: ComputedWorkspaceBundle; cacheHit: boolean }> => {
-    const cacheKey = `${activeWorkspace}::${(targetFiles ?? []).join(',')}`;
+    caller.throwIfAborted();
+    const cacheKey = JSON.stringify([activeWorkspace, targetFiles ?? []]);
     if (!forceRefresh) {
       const existingInFlight = inFlightScans.get(cacheKey);
-      if (existingInFlight) {
-        return { bundle: await existingInFlight, cacheHit: true };
+      if (existingInFlight && !existingInFlight.controller.signal.aborted) {
+        return { bundle: await joinScan(existingInFlight, caller), cacheHit: true };
       }
       const cached = warmScanCache.get(cacheKey);
       if (cached && Date.now() - cached.computedAtMs <= WARM_CACHE_TTL_MS) {
@@ -122,16 +161,21 @@ export function createDiffAtlasServer(options?: {
       warmScanCache.delete(cacheKey);
     }
 
-    const computePromise = (async (): Promise<ComputedWorkspaceBundle> => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const compute = async (): Promise<ComputedWorkspaceBundle> => {
       const tScan0 = performance.now();
-      const workspaceFull = await inspectWorkspaceFiles(activeWorkspace, 5_000);
+      const workspaceFull = await inspectWorkspaceFiles(activeWorkspace, budget.maxFiles, { signal, strictLimit: true });
       const scanMs = Math.round((performance.now() - tScan0) * 100) / 100;
 
       const tImp0 = performance.now();
       const impact = await impactAnalyzer.analyzeImpact(activeWorkspace, {
         targetFiles,
         precomputedWorkspace: workspaceFull,
+        maxFiles: budget.maxFiles,
+        signal,
       });
+      signal.throwIfAborted();
       const impactMs = Math.round((performance.now() - tImp0) * 100) / 100;
 
       const tCp0 = performance.now();
@@ -148,28 +192,34 @@ export function createDiffAtlasServer(options?: {
         computedAtMs: Date.now(),
       };
       return result;
-    })();
+    };
 
-    inFlightScans.set(cacheKey, computePromise);
-    try {
-      const bundle = await computePromise;
-      if (inFlightScans.get(cacheKey) === computePromise) warmScanCache.set(cacheKey, bundle);
-      return { bundle, cacheHit: false };
-    } finally {
-      if (inFlightScans.get(cacheKey) === computePromise) {
-        inFlightScans.delete(cacheKey);
+    const scan: InFlightScan = { controller, promise: compute(), waiters: 0 };
+    scan.promise = scan.promise.then((bundle) => {
+      signal.throwIfAborted();
+      if (inFlightScans.get(cacheKey) === scan) {
+        for (const [key, value] of warmScanCache) {
+          if (Date.now() - value.computedAtMs > WARM_CACHE_TTL_MS) warmScanCache.delete(key);
+        }
+        warmScanCache.set(cacheKey, bundle);
       }
-    }
+      return bundle;
+    }).finally(() => {
+      if (inFlightScans.get(cacheKey) === scan) inFlightScans.delete(cacheKey);
+    });
+    inFlightScans.set(cacheKey, scan);
+    return { bundle: await joinScan(scan, caller), cacheHit: false };
   };
 
   const buildWorkbenchPayload = async (
+    signal: AbortSignal,
     explicitWorkspace?: string,
     targetFiles?: readonly string[],
     forTrajectoryLean = false,
     forceRefresh = false,
   ) => {
     const tTotal0 = performance.now();
-    const { activeWorkspace, hostWorkspacePaths } = await resolveActiveWorkspace(explicitWorkspace);
+    const { activeWorkspace, hostWorkspacePaths } = await resolveActiveWorkspace(explicitWorkspace, signal);
     const resolveWsMs = Math.round((performance.now() - tTotal0) * 100) / 100;
     const recentWorkspaces = shell.stateStore.getRecentTargets();
     const preferences = shell.stateStore.getPreferences();
@@ -201,7 +251,7 @@ export function createDiffAtlasServer(options?: {
       };
     }
 
-    const { bundle, cacheHit } = await getOrComputeWorkspaceBundle(activeWorkspace, targetFiles, forceRefresh);
+    const { bundle, cacheHit } = await getOrComputeWorkspaceBundle(activeWorkspace, signal, targetFiles, forceRefresh);
     const { workspaceFull, impact, checkpointsFull } = bundle;
 
     // Keep up to 600 files & 50 checkpoints (our full LRU cap!) in trajectory payload (~120 KiB << 768 KiB cap)
@@ -248,6 +298,7 @@ export function createDiffAtlasServer(options?: {
   // 1. Primary UI Entrypoint (`aux_pane` + `global` + inline) — supports `{}` empty input!
   shell.registerUiTool({
     name: 'open_workbench',
+    ...scanDeadline,
     title: 'DiffAtlas Workbench',
     description:
       'Open the DiffAtlas visual change review, file tree, deterministic dependency impact graph, native fileView launcher, context pill selector, and Time Machine rollback workbench.',
@@ -256,18 +307,19 @@ export function createDiffAtlasServer(options?: {
       targetFiles: z
         .array(z.string())
         .optional()
-        .describe('Optional relative/absolute file paths to simulate blast radius even on a clean working tree.'),
+        .describe('Optional impact starting points. To narrow the scan, set workspacePath to a subproject.'),
     }),
     entrypoints: [
       { type: 'aux_pane', title: 'DiffAtlas' },
       { type: 'global', title: 'DiffAtlas' },
     ],
-    handler: async (args) => await buildWorkbenchPayload(args.workspacePath, args.targetFiles, true),
+    handler: (args, _ctx, signal) => buildWorkbenchPayload(signal, args.workspacePath, args.targetFiles, true),
   });
 
   // 2. Dual-Surface Deterministic Impact Analyzer (GUI + Headless CLI Markdown fallback)
   shell.registerUiTool({
     name: 'analyze_diff_impact',
+    ...scanDeadline,
     title: 'Analyze Diff Impact & Blast Radius',
     description:
       'Analyze deterministic file-level dependency blast radius (1-2 hops) across TS/JS, Vue/Svelte/Astro, Python, Go, Rust, C/C++, Java/Kotlin, and C#, citing exact file:line import evidence, low-confidence dynamic imports, and recommended tests.',
@@ -276,10 +328,10 @@ export function createDiffAtlasServer(options?: {
       targetFiles: z
         .array(z.string())
         .optional()
-        .describe('Optional explicit file paths to analyze instead of git status changed files.'),
+        .describe('Optional starting files in place of Git changes. The scan still covers workspacePath.'),
     }),
-    handler: async (args) => {
-      const { activeWorkspace: ws } = await resolveActiveWorkspace(args.workspacePath);
+    handler: async (args, _ctx, signal) => {
+      const { activeWorkspace: ws } = await resolveActiveWorkspace(args.workspacePath, signal);
       if (!ws) {
         return {
           isError: true,
@@ -287,7 +339,7 @@ export function createDiffAtlasServer(options?: {
           structuredContent: { error: 'No active workspace resolved.' },
         };
       }
-      const impact = await impactAnalyzer.analyzeImpact(ws, { targetFiles: args.targetFiles });
+      const impact = await impactAnalyzer.analyzeImpact(ws, { targetFiles: args.targetFiles, signal, maxFiles: budget.maxFiles });
       return {
         summaryMarkdown: formatImpactReportMarkdown(impact),
         structuredContent: {
@@ -338,6 +390,7 @@ export function createDiffAtlasServer(options?: {
   // 4. App-Only (`visibility: ["app"]`) refresh & workspace switch
   shell.registerAppOnlyTool({
     name: 'app_get_workbench_state',
+    ...scanDeadline,
     title: 'Refresh Workbench State',
     description: 'App-only live state refresh for workspace files, git status, impact graph, and checkpoints.',
     inputSchema: z.object({
@@ -345,8 +398,8 @@ export function createDiffAtlasServer(options?: {
       targetFiles: z.array(z.string()).optional(),
       forceRefresh: z.boolean().optional(),
     }),
-    handler: async (args) => {
-      const payload = await buildWorkbenchPayload(args.workspacePath, args.targetFiles, false, Boolean(args.forceRefresh));
+    handler: async (args, _ctx, signal) => {
+      const payload = await buildWorkbenchPayload(signal, args.workspacePath, args.targetFiles, false, Boolean(args.forceRefresh));
       return payload.structuredContent;
     },
   });
@@ -354,14 +407,17 @@ export function createDiffAtlasServer(options?: {
   // 5. App-Only (`visibility: ["app"]`) interactive what-if impact analysis on selected files
   shell.registerAppOnlyTool({
     name: 'app_analyze_impact',
+    ...scanDeadline,
     title: 'Analyze Impact Graph (App Only)',
     description: 'App-only deterministic impact calculation for arbitrary selected files or active git diff.',
     inputSchema: z.object({
       workspacePath: z.string(),
       targetFiles: z.array(z.string()).optional(),
     }),
-    handler: async (args) => {
-      const impact = await impactAnalyzer.analyzeImpact(args.workspacePath, { targetFiles: args.targetFiles });
+    handler: async (args, _ctx, signal) => {
+      const impact = await impactAnalyzer.analyzeImpact(args.workspacePath, {
+        targetFiles: args.targetFiles, signal, maxFiles: budget.maxFiles,
+      });
       return { impact, generatedAt: new Date().toISOString() };
     },
   });
@@ -432,7 +488,8 @@ export function createDiffAtlasServer(options?: {
       shell.prewarmUiHtml();
       if (workspaceInstallRoot) {
         const guard = new PathGuard(workspaceInstallRoot);
-        await getOrComputeWorkspaceBundle(guard.workspaceRoot, undefined, false);
+        await withTimeoutCircuitBreaker('prewarm', budget.timeoutMs ?? 8_000, (signal) =>
+          getOrComputeWorkspaceBundle(guard.workspaceRoot, signal));
       }
     } catch {
       // Best-effort background warm-up; never throw
@@ -458,8 +515,12 @@ function checkIsDirectEntry(): boolean {
   return lower.endsWith('index.mjs') || lower.endsWith('index.ts');
 }
 
-if (checkIsDirectEntry()) {
-  const { shell, prewarm } = createDiffAtlasServer();
+if (!isMainThread && parentPort && workerData === 'diffatlas:impact') {
+  serveImpactJobs(parentPort);
+} else if (checkIsDirectEntry()) {
+  const { shell, prewarm } = createDiffAtlasServer({
+    impactAnalyzer: new StdioImpactAnalyzer(new URL(import.meta.url)),
+  });
   shell
     .startStdio()
     .then(() => {

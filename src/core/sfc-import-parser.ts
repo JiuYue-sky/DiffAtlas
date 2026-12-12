@@ -1,3 +1,4 @@
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier } from '../kit/path-guard.js';
 import {
   parseTsJsImports,
@@ -45,14 +46,6 @@ function maskHtmlComments(source: string): string {
   return chars.join('');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 /**
  * Deterministic zero-native-addon parser for Vue (`.vue`), Svelte (`.svelte`), and Astro (`.astro`) SFCs.
  * Preserves exact 1-based line numbers by blanking template/style/HTML-comment regions and delegating
@@ -66,6 +59,7 @@ export function parseSfcImports(
   caseInsensitiveMap?: ReadonlyMap<string, string>,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const lower = sourceFilePosix.toLowerCase();
   let maskedHtml = maskHtmlComments(sourceText);
   const lines = sourceText.split(/\r?\n/);
@@ -117,7 +111,7 @@ export function parseSfcImports(
     if (srcAttr?.[2]) {
       extraSrcSpecifiers.push({
         specifier: srcAttr[2].trim(),
-        line: offsetToLine(sourceText, tagStart),
+        line: lineAt(tagStart),
       });
     }
 

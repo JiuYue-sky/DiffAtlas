@@ -2,7 +2,7 @@
 
 [简体中文](./SCOPE_AND_LIMITATIONS.zh-CN.md) | **English**
 
-This document defines the practical engineering boundaries of **DiffAtlas (`v0.1.0`)** — where it delivers the highest value in the **Google Antigravity (`agy`)** and **MCP Apps (`SEP-1865`)** ecosystems, where its current capabilities intentionally stop, and when complementary tools should be used instead.
+This document defines the practical engineering boundaries of **DiffAtlas (`v0.2.0`)** — where it delivers the highest value in the **Google Antigravity (`agy`)** and **MCP Apps (`SEP-1865`)** ecosystems, where its current capabilities intentionally stop, and when complementary tools should be used instead.
 
 ---
 
@@ -34,11 +34,11 @@ DiffAtlas is purpose-built for the following workflows:
 
 ---
 
-## 3. Current Limitations & Known Gaps (`v0.1.0`)
+## 3. Current Limitations & Known Gaps (`v0.2.0`)
 
 Being transparent about what DiffAtlas **does not** yet cover helps set clear expectations:
 
-### 3.1 Language Coverage & Remaining Gaps (`v0.1.0`)
+### 3.1 Language Coverage & Remaining Gaps (`v0.2.0`)
 - **Currently supported for dependency impact graphs & Simulate Impact (8 mainstream families)**:
   - **TypeScript / JavaScript** (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)
   - **Vue / Svelte / Astro SFCs** (`.vue`, `.svelte`, `.astro` `<script>` & frontmatter blocks)
@@ -62,7 +62,7 @@ Being transparent about what DiffAtlas **does not** yet cover helps set clear ex
 - **Retention quota**: Per-workspace storage is LRU-capped at **50 checkpoints / 200 MiB**. **Time Machine is a fast safety net between commits — it does NOT replace Git.**
 
 ### 3.4 Repository Scale & Visual Graph Ceilings
-- **Workspace scan limit**: Default scan caps at **5,000 files** (active Git changed files beyond the cap are still preserved). For very large monorepos (e.g., 20,000+ files), open the specific package subdirectory as your workspace root for optimal speed and clarity.
+- **Workspace scan budget & deadline**: Scans enforce a hard limit of **20,000 eligible files** (`MAX_WORKSPACE_FILES`, including deleted tracked files; configurable downward via `DIFFATLAS_MAX_FILES`, `1..20000`). Above the limit, DiffAtlas fails fast with `WORKSPACE_TOO_LARGE` before running Git status or dependency parsing rather than publishing a truncated partial graph — set `workspacePath` to a smaller subproject (`targetFiles` only selects starting points for impact analysis). Scan timeouts default to **10s** (`open_workbench` / `analyze_diff_impact`) and **8s** (app-only refresh/simulation) and can be customized via `DIFFATLAS_TOOL_TIMEOUT_MS` (`100..300000` ms; the UI client deadline extends automatically by `+2,000 ms`).
 - **Inline SVG graph caps**: To stay legible inside a side pane, the visual graph displays up to **120 nodes / 260 edges** (up to **14 nodes per column**, with a `+N more` overflow indicator pointing to the Files tab).
 - **Initial trajectory budget**: `open_workbench` trims initial trajectory payload to 600 file entries (staying safely under Antigravity's 1 MiB trajectory cap) and hydrates the rest via `app_get_workbench_state`.
 
@@ -92,7 +92,7 @@ Community feedback via [GitHub Issues](https://github.com/JiuYue-sky/DiffAtlas/i
 - **Additional zero-native-addon parsers**: PHP (`composer.json` PSR-4), Ruby (`require_relative`), Dart/Flutter (`package:`), and Swift/Objective-C.
 - **Export-aware barrel tracing**: Optional symbol-hint filtering to reduce noise when modifying large barrel (`index.ts`) files.
 - **Configurable hop depth & ignore overrides**: User-configurable graph hop depth and per-workspace scan preferences persisted in `${PLUGIN_DATA}`.
-- **Official Antigravity Marketplace listing**: Submitting DiffAtlas to the official Antigravity Marketplace after initial `v0.1.0` community validation.
+- **Official Antigravity Marketplace listing**: Submitting DiffAtlas to the official Antigravity Marketplace after community validation.
 
 ---
 

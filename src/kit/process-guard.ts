@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 export interface SafeCommandOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   /** Hard execution timeout in milliseconds (default: 5000ms) */
   timeoutMs?: number;
   /** Maximum combined stdout/stderr capture size in bytes (default: 2 MiB) */
@@ -33,6 +34,7 @@ function forceKillProcessTree(pid: number | undefined): void {
         stdio: 'ignore',
         windowsHide: true,
       });
+      killer.on('error', () => { /* The direct child is also killed by the caller. */ });
       killer.unref();
     } else {
       try {
@@ -60,18 +62,27 @@ export async function runCommandSafe(
   const maxOutputBytes = Math.max(4_096, options.maxOutputBytes ?? 2 * 1024 * 1024);
   const start = performance.now();
 
-  return new Promise<SafeCommandResult>((resolve) => {
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  return new Promise<SafeCommandResult>((resolve, reject) => {
     let settled = false;
     let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    let fallback: NodeJS.Timeout | undefined;
     let outputTruncated = false;
     let totalBytes = 0;
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    const finish = (exitCode: number | null, extraErr?: string) => {
-      if (settled) return;
+    const cleanup = () => {
       settled = true;
       clearTimeout(timer);
+      clearTimeout(fallback);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (exitCode: number | null, extraErr?: string) => {
+      if (settled) return;
+      cleanup();
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
       const stderrBase = Buffer.concat(stderrChunks).toString('utf8');
       const stderr = extraErr ? (stderrBase ? `${stderrBase}\n${extraErr}` : extraErr) : stderrBase;
@@ -85,7 +96,21 @@ export async function runCommandSafe(
       });
     };
 
-    let child;
+    let child: ReturnType<typeof spawn>;
+    const terminate = () => {
+      forceKillProcessTree(child.pid);
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Process already exited.
+      }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      cleanup();
+      if (!timedOut) terminate();
+      reject(signal?.reason);
+    };
     try {
       child = spawn(command, [...args], {
         cwd: options.cwd,
@@ -101,21 +126,17 @@ export async function runCommandSafe(
       return;
     }
 
-    const timer = setTimeout(() => {
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore
-      }
-      forceKillProcessTree(child.pid);
+      terminate();
       // Guarantee resolution within 200ms even if OS pipes linger on Windows
-      setTimeout(() => finish(null, `Process timed out after ${timeoutMs}ms`), 150).unref();
+      fallback = setTimeout(() => finish(null, `Process timed out after ${timeoutMs}ms`), 150).unref();
     }, timeoutMs);
     timer.unref();
 
     const collectChunk = (target: Buffer[], chunk: Buffer) => {
-      if (outputTruncated) return;
+      if (settled || outputTruncated) return;
       if (totalBytes + chunk.length > maxOutputBytes) {
         const remaining = Math.max(0, maxOutputBytes - totalBytes);
         if (remaining > 0) {
@@ -152,27 +173,42 @@ export async function runCommandSafe(
   });
 }
 
-/**
- * Wraps any async operation in a deterministic circuit breaker timeout.
- */
+export class ToolTimeoutError extends Error {
+  constructor(label: string, readonly timeoutMs: number, readonly elapsedMs: number) {
+    super(`Circuit breaker tripped for "${label}" after ${timeoutMs}ms`);
+  }
+}
+
+/** Forward a caller cancellation or deadline to the operation and stop waiting for its result. */
 export async function withTimeoutCircuitBreaker<T>(
   label: string,
   timeoutMs: number,
   operation: (signal: AbortSignal) => Promise<T>,
+  parentSignal?: AbortSignal,
 ): Promise<T> {
+  parentSignal?.throwIfAborted();
+  const start = performance.now();
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutError = () => new ToolTimeoutError(label, timeoutMs, Math.round(performance.now() - start));
+  const onCancel = () => controller.abort(parentSignal?.reason);
+  parentSignal?.addEventListener('abort', onCancel, { once: true });
+  const timer = setTimeout(() => controller.abort(timeoutError()), timeoutMs).unref();
+  const signal = controller.signal;
+  let onAbort!: () => void;
   try {
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error(`Circuit breaker tripped for "${label}" after ${timeoutMs}ms`));
-      }, timeoutMs);
-      timer.unref();
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
     });
-    return await Promise.race([operation(controller.signal), timeoutPromise]);
+    const result = await Promise.race([operation(signal), cancelled]);
+    // A synchronous last step can finish before an overdue timer gets a turn.
+    if (performance.now() - start >= timeoutMs) controller.abort(timeoutError());
+    signal.throwIfAborted();
+    return result;
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onCancel);
+    signal.removeEventListener('abort', onAbort);
   }
 }
 

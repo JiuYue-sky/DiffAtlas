@@ -47,25 +47,25 @@ agy plugin list
 2. 核对 SHA-256 完整性：
    ```bash
    # macOS / Linux
-   shasum -a 256 -c diffatlas-plugin-v0.1.2.tar.gz.sha256
+   shasum -a 256 -c diffatlas-plugin-v0.2.0.tar.gz.sha256
    # 或
-   sha256sum -c diffatlas-plugin-v0.1.2.tar.gz.sha256
+   sha256sum -c diffatlas-plugin-v0.2.0.tar.gz.sha256
    ```
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\diffatlas-plugin-v0.1.2.zip -Algorithm SHA256
-   Get-Content .\diffatlas-plugin-v0.1.2.zip.sha256
+   Get-FileHash .\diffatlas-plugin-v0.2.0.zip -Algorithm SHA256
+   Get-Content .\diffatlas-plugin-v0.2.0.zip.sha256
    ```
 3. 将 `diffatlas/` 解压至全局插件目录：
    ```bash
    # macOS / Linux
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf diffatlas-plugin-v0.1.2.tar.gz -C ~/.gemini/config/plugins
+   tar -xzf diffatlas-plugin-v0.2.0.tar.gz -C ~/.gemini/config/plugins
    ```
    ```powershell
    # Windows PowerShell
    New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-   Expand-Archive -Path .\diffatlas-plugin-v0.1.2.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+   Expand-Archive -Path .\diffatlas-plugin-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
    ```
 4. 在 Antigravity App 的 **Customizations > Installed** 确认 `DiffAtlas` 已启用（新插件自动发现，无需重启）。
 
@@ -139,6 +139,9 @@ agy plugin install .
    - 确定性依赖图预演面向已支持的代码语言（**TS/JS、Vue/Svelte/Astro、Python、Go、Rust、C/C++、Java/Kotlin、C#**，详见 [适用范围、核心强项与当前不足](./SCOPE_AND_LIMITATIONS.zh-CN.md)）；非代码文件仍完整支持「查看 Diff」、「源码」跳转、挂入上下文胶囊与时光机快照。
 5. **时光机快照与审计日志保存在哪里，如何清理？**
    - 全部保存在 `${PLUGIN_DATA}`（回退路径 `~/.gemini/antigravity-plugin-data/diffatlas/`）。内置 LRU 自动限制单工作区最多保留 50 个恢复点 / 200 MiB，必要时可直接删除该目录重置状态。
+6. **大仓库或慢磁盘下提示工作区文件超限（`WORKSPACE_TOO_LARGE`）或扫描超时（`SCAN_TIMEOUT`）**
+   - DiffAtlas 对超过 **20,000 个待扫描文件**的工作区会在解析源码前直接拦截，避免展示静默截断的残缺依赖图。请在面板顶部**工作区路径**（`workspacePath`）中输入具体的子项目目录后点击**加载工作区**（`targetFiles` 仅用于选择影响分析起点，不会缩小扫描目录）。
+   - 若子项目规模在上限内但因慢盘或杀毒扫描触发超时，可在 `mcp_config.json` 的 `"diffatlas"` 服务下配置 `"env": { "DIFFATLAS_TOOL_TIMEOUT_MS": "30000" }`（范围 `100`–`300000` 毫秒；另可通过 `"DIFFATLAS_MAX_FILES"` 在 `1`–`20000` 范围内下调文件上限），随后在 **MCP Servers** 中重启 `diffatlas_diffatlas` 服务。
 
 ---
 

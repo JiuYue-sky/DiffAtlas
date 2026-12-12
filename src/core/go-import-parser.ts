@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier, toPosixPath } from '../kit/path-guard.js';
 import type { ParsedImportRecord } from './ts-import-parser.js';
 
@@ -239,14 +240,6 @@ function maskGoCommentsAndStrings(source: string): string {
   return chars.join('');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 function resolveGoImportToDir(
   sourceFilePosix: string,
   importPath: string,
@@ -286,6 +279,7 @@ export function parseGoImports(
   goIndex: GoWorkspaceIndex,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const masked = maskGoCommentsAndStrings(sourceText);
   const lines = sourceText.split(/\r?\n/);
   const results: ParsedImportRecord[] = [];
@@ -329,7 +323,7 @@ export function parseGoImports(
       const qStart = blockStart + (sm.index ?? 0) + sm[0].indexOf('"');
       const qEnd = blockStart + (sm.index ?? 0) + sm[0].lastIndexOf('"');
       const realSpec = sourceText.slice(qStart + 1, qEnd);
-      emitImportSpec(realSpec, offsetToLine(sourceText, qStart));
+      emitImportSpec(realSpec, lineAt(qStart));
     }
   }
 
@@ -340,7 +334,7 @@ export function parseGoImports(
     const qStart = absStart + m[0].indexOf('"');
     const qEnd = absStart + m[0].lastIndexOf('"');
     const realSpec = sourceText.slice(qStart + 1, qEnd);
-    emitImportSpec(realSpec, offsetToLine(sourceText, qStart));
+    emitImportSpec(realSpec, lineAt(qStart));
   }
 
   // 3. Same-package Go unit tests (`foo_test.go` declaring `package foo`, NOT `package foo_test`)
@@ -348,7 +342,7 @@ export function parseGoImports(
   if (sourceFilePosix.toLowerCase().endsWith('_test.go')) {
     const pkgMatch = /(?:^|\n)[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_]*)/.exec(masked);
     if (pkgMatch?.[1] && !pkgMatch[1].endsWith('_test')) {
-      const pkgLine = offsetToLine(sourceText, (pkgMatch.index ?? 0) + pkgMatch[0].indexOf('package'));
+      const pkgLine = lineAt((pkgMatch.index ?? 0) + pkgMatch[0].indexOf('package'));
       const dir = path.posix.dirname(sourceFilePosix);
       const dirKey = dir === '.' ? '' : dir;
       const peers = goIndex.dirToProdFiles.get(dirKey) ?? [];
@@ -370,7 +364,7 @@ export function parseGoImports(
 
   // 4. Dynamic Go plugin loading (`plugin.Open(...)`)
   for (const dm of masked.matchAll(/\bplugin\.Open\s*\(/g)) {
-    const line = offsetToLine(sourceText, dm.index ?? 0);
+    const line = lineAt(dm.index ?? 0);
     pushUnique({
       sourceFile: sourceFilePosix,
       targetFile: null,

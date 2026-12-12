@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "diffatlas",
   "displayName": "DiffAtlas",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Visual Git diff review, 8-language dependency blast-radius graph with file:line evidence, and human-controlled Agent checkpoint rollback.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

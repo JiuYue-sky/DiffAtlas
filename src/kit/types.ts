@@ -44,6 +44,18 @@ export interface DualSurfacePayload<TStructured extends Record<string, unknown>>
   isError?: boolean;
 }
 
+/** An expected failure with an actionable message and path-free measurements. */
+export class ActionableToolError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly suggestion: string,
+    readonly observed: Record<string, number>,
+  ) {
+    super(message);
+  }
+}
+
 export type ChunkEncoding = 'utf8' | 'base64';
 
 export interface ChunkSliceRequest {

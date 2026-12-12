@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier } from '../kit/path-guard.js';
 import type { ParsedImportRecord } from './ts-import-parser.js';
 
@@ -275,14 +276,6 @@ function maskRustCommentsAndStrings(source: string): string {
   return chars.join('');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 /**
  * Expands Rust grouped `use` trees like `crate::a::{b, c::{self, d as dd}}` into flat path arrays.
  */
@@ -386,6 +379,7 @@ export function parseRustImports(
   rustIndex: RustWorkspaceIndex,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const masked = maskRustCommentsAndStrings(sourceText);
   const lines = sourceText.split(/\r?\n/);
   const results: ParsedImportRecord[] = [];
@@ -416,7 +410,7 @@ export function parseRustImports(
     const modName = stripRustRawIdent(rawModName);
     const absIdx = m.index ?? 0;
     const modKwOffset = absIdx + m[0].lastIndexOf('mod');
-    const line = offsetToLine(sourceText, modKwOffset);
+    const line = lineAt(modKwOffset);
 
     let targetFile: string | null = null;
     if (m[1]) {
@@ -451,7 +445,7 @@ export function parseRustImports(
     const isPub = Boolean(m[1]);
     const treeText = (m[2] ?? '').trim();
     const useKwOffset = (m.index ?? 0) + m[0].indexOf('use');
-    const line = offsetToLine(sourceText, useKwOffset);
+    const line = lineAt(useKwOffset);
 
     const expandedPaths = expandRustUseTree(treeText);
     for (const segs of expandedPaths) {
@@ -529,7 +523,7 @@ export function parseRustImports(
     const wsCrate = rustIndex.crateByIdent.get(crateIdent);
     const targetFile = wsCrate?.libRootFile ?? wsCrate?.mainRootFile ?? null;
     if (targetFile && targetFile !== sourceFilePosix) {
-      const line = offsetToLine(sourceText, (em.index ?? 0) + em[0].indexOf('extern'));
+      const line = lineAt((em.index ?? 0) + em[0].indexOf('extern'));
       pushUnique({
         sourceFile: sourceFilePosix,
         targetFile,
@@ -546,7 +540,7 @@ export function parseRustImports(
   const includeMacroRe = /\binclude!\s*\(\s*([^)]+)\)/g;
   for (const im of masked.matchAll(includeMacroRe)) {
     const absIdx = im.index ?? 0;
-    const line = offsetToLine(sourceText, absIdx);
+    const line = lineAt(absIdx);
     const argMasked = im[1]!.trim();
     if (argMasked.startsWith('"') && argMasked.endsWith('"')) {
       const qStart = absIdx + im[0].indexOf('"');

@@ -74,7 +74,7 @@ flowchart TB
 | [`chunk-channel.ts`](../src/kit/chunk-channel.ts) & [`concurrency-queue.ts`](../src/kit/concurrency-queue.ts) | `readSafeFileChunk`、`BoundedConcurrencyQueue` | `<= 3` 并发受控的 256–512 KiB `utf8` / `base64` 分片流式读取（大源码文件与二进制 `.glb`/`.stl`/`.png` 均零乱码传输） |
 | [`mcp-shell.ts`](../src/kit/mcp-shell.ts) | `McpPluginShell`、`enforceTrajectoryBudget`、`truncateUtf8Clean` | 标准化 Stdio MCP 服务外壳：托管 `ui://` 单文件 HTML（含环境变量热重载）、注册 `aux_pane`/`global` 双工作面工具与严格隐藏的 `visibility: ["app"]` 工具 |
 | [`ui-shell/host-bridge.ts`](../src/kit/ui-shell/host-bridge.ts) & [`usePluginShell.ts`](../src/kit/ui-shell/usePluginShell.ts) | `usePluginShell`、`AppServerClient`、`openNativeFileView`、`syncHostThemeAndStyles` | 在 `connect()` 前绑定 SEP-1865 事件、实时同步宿主主题变量、动态检测工作面能力并优雅处理 `-32601` 降级 |
-| [`self-audit/auditor.ts`](../src/kit/self-audit/auditor.ts) | `runPluginSelfAudit` | 可复用 14 项自动质量门禁：`plugin.json` v1 Schema 校验、零原生编译检查、传递依赖许可证白名单、CSP/XSS 扫描、零 `node_modules` 洁净室 MCP 握手、Hook 延迟基准、文档断链扫描、密钥/个人路径防泄漏扫描及可选 `agy plugin validate --strict` |
+| [`self-audit/auditor.ts`](../src/kit/self-audit/auditor.ts) | `runPluginSelfAudit` | 可复用 15 项自动质量门禁：`plugin.json` v1 Schema 校验、零原生编译检查、传递依赖许可证白名单、CSP/XSS 扫描、暂存包与构建产物逐字节一致性、零 `node_modules` 洁净室 MCP 握手、Hook 延迟基准、文档断链扫描、密钥/个人路径防泄漏扫描及可选 `agy plugin validate --strict` |
 
 ### 基于 `src/kit/` 孵化新 Antigravity 插件的 5 步最小蓝图
 
@@ -93,6 +93,7 @@ flowchart TB
 - **零误报词法屏蔽**：各解析器在提取导入语句前统一剥离 UTF-8 BOM 并屏蔽单/多行注释、嵌套块注释（Rust/Kotlin）、原始/逐字/多行文本块字符串、正则字面量及 HTML 注释（严格保持 UTF-16 偏移与精确 1-based 行号），杜绝注释与字符串引发的假阳性依赖边。
 - **惰性工作区索引与拓扑感知增量缓存**：Go（`go.mod` + `replace`）、Rust（`Cargo.toml`）、C/C++（`include/` 根）、JVM（`package` 与顶层类型/Kotlin 函数）及 C#（`namespace` 与声明类型）索引**仅在工作区存在对应语言文件时才惰性构建**（对纯 TS/JS+Python 仓库零额外开销）。单文件解析结果按 `(mtimeMs, size, topologyHash)` 缓存，其中 `topologyHash` 覆盖文件集合、`tsconfig.json`、`go.mod`、`Cargo.toml` 及 JVM/C# 声明指纹，结构或配置变更时自动精准失效。
 - **诚实置信度分层**：静态相对/模块/头文件导入、Barrel 重导出、`tsconfig.json` 别名、`go.mod` 包路径、Rust `mod`/`use` 及类型精确命中的 JVM/C# 引用标记为 `high`；动态加载（`import(expr)`、`require(expr)`、`importlib`、`plugin.Open`、`dlopen`/`LoadLibrary`、`Class.forName`、`Assembly.Load`/`Type.GetType`）、JVM `.*` 通配导入以及未精确命中类型的 C# 多文件命名空间 `using` 显式标为 `low`。
+- **有界扫描预算、取消传播与工作线程隔离**（`scan-budget.ts`、`source-lines.ts`、`server/impact-worker.ts`）：通过流式 `fs.promises.opendir` 在拉起 Git 或读取源码前严格校验 20,000 文件预算（`DIFFATLAS_MAX_FILES`）；主线程 `AbortSignal` 熔断器（`DIFFATLAS_TOOL_TIMEOUT_MS`）将取消信号实时传导至 Git 子进程树、协作式检查点与最多 2 并发的 `StdioImpactAnalyzer` 解析工作线程池，超时即终止阻塞 Worker，保证 Stdio 持续响应且绝不将半截解析结果写入热缓存；配合单遍 `O(n)` 行号游标（`createLineLookup`）与按展示上限截断的低置信度告警收集，消除大单文件与海量未解析导入的平方级开销。
 
 ### Agent 时光机状态机（`snapshot-engine.ts`）
 - **首态保留原则**：在同一轮 Agent 对话内（按 `conversationId + modelName + promptHash` 分组，遇中途切模型、`stepIdx` 回退或静默超 30 秒自动切分新恢复点），同一文件被连续修改多次时始终保留**首次改前**的 SHA-256 快照并持续更新**最新改后**哈希。

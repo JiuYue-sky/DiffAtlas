@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier } from '../kit/path-guard.js';
 import type { ParsedImportRecord } from './ts-import-parser.js';
 
@@ -244,14 +245,6 @@ function blankCSharpAttributes(masked: string): string {
   return chars.join('');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 /**
  * Indexes C# `namespace` declarations and declared types (`class`, `interface`, `struct`, `record`, `enum`).
  */
@@ -324,6 +317,7 @@ export function parseCSharpImports(
   csIndex: CSharpWorkspaceIndex,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const masked = maskCSharpCommentsAndStrings(sourceText);
   const lines = sourceText.split(/\r?\n/);
   const results: ParsedImportRecord[] = [];
@@ -353,7 +347,7 @@ export function parseCSharpImports(
     const fq = (m[1] ?? '').trim();
     if (!fq || isFrameworkNamespace(fq)) continue;
     const kwOffset = (m.index ?? 0) + m[0].indexOf('using');
-    const line = offsetToLine(sourceText, kwOffset);
+    const line = lineAt(kwOffset);
     const files = csIndex.fqTypeToFiles.get(fq);
     if (files) {
       for (const tf of files) {
@@ -379,7 +373,7 @@ export function parseCSharpImports(
     const ns = (m[1] ?? '').trim();
     if (!ns || isFrameworkNamespace(ns)) continue;
     const kwOffset = (m.index ?? 0) + m[0].indexOf('using');
-    const line = offsetToLine(sourceText, kwOffset);
+    const line = lineAt(kwOffset);
     const decls = (csIndex.nsToDecls.get(ns) ?? []).filter((d) => d.file !== sourceFilePosix);
     if (decls.length === 0) continue;
 
@@ -431,7 +425,7 @@ export function parseCSharpImports(
   for (const nm of masked.matchAll(/(?:^|\n)[ \t]*namespace[ \t]+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:;|\{)/g)) {
     const ownNs = nm[1]?.trim();
     if (!ownNs) continue;
-    const nsLine = offsetToLine(sourceText, (nm.index ?? 0) + nm[0].indexOf('namespace'));
+    const nsLine = lineAt((nm.index ?? 0) + nm[0].indexOf('namespace'));
     const peers = (csIndex.nsToDecls.get(ownNs) ?? []).filter((d) => d.file !== sourceFilePosix);
     for (const peer of peers) {
       const mentionsPeerType = peer.declaredTypes.some((tName) => tName.length >= 2 && bodyIdents.has(tName));
@@ -451,7 +445,7 @@ export function parseCSharpImports(
 
   // 4. Dynamic reflection (`Assembly.Load*` / `Type.GetType`)
   for (const dm of masked.matchAll(/\b(Assembly\.Load(?:From|File)?|Type\.GetType)\s*\(/g)) {
-    const line = offsetToLine(sourceText, dm.index ?? 0);
+    const line = lineAt(dm.index ?? 0);
     pushUnique({
       sourceFile: sourceFilePosix,
       targetFile: null,

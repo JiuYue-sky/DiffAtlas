@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createLineLookup } from './source-lines.js';
 import { sanitizeUntrustedIdentifier, toPosixPath } from '../kit/path-guard.js';
 import type { ParsedImportRecord } from './ts-import-parser.js';
 
@@ -157,14 +158,6 @@ function maskCppCommentsAndRawStrings(source: string): string {
   return chars.join('');
 }
 
-function offsetToLine(source: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
 function resolveCppInclude(
   sourceFilePosix: string,
   includeSpec: string,
@@ -230,6 +223,7 @@ export function parseCppImports(
   caseInsensitiveMap?: ReadonlyMap<string, string>,
 ): ParsedImportRecord[] {
   const sourceText = rawSourceText.replace(/^\uFEFF/, '');
+  const lineAt = createLineLookup(sourceText);
   const masked = maskCppCommentsAndRawStrings(sourceText);
   const lines = sourceText.split(/\r?\n/);
   const results: ParsedImportRecord[] = [];
@@ -250,7 +244,7 @@ export function parseCppImports(
     const isQuoted = m[1] !== undefined;
     const spec = (m[1] ?? m[2] ?? '').trim();
     const hashOffset = (m.index ?? 0) + m[0].indexOf('#');
-    const line = offsetToLine(sourceText, hashOffset);
+    const line = lineAt(hashOffset);
 
     const targetFile = resolveCppInclude(
       sourceFilePosix,
@@ -286,7 +280,7 @@ export function parseCppImports(
 
   // Detect dynamic library loading (`dlopen`, `LoadLibraryA/W`) as low-confidence warnings
   for (const dm of masked.matchAll(/\b(dlopen|LoadLibrary[AW]?)\s*\(/g)) {
-    const line = offsetToLine(sourceText, dm.index ?? 0);
+    const line = lineAt(dm.index ?? 0);
     pushUnique({
       sourceFile: sourceFilePosix,
       targetFile: null,

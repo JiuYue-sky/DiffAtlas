@@ -2,7 +2,7 @@
 
 **语言 / Language**：**简体中文** | [English](./README.md)
 
-![Version](https://img.shields.io/badge/version-v0.1.2-blue)
+![Version](https://img.shields.io/badge/version-v0.2.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-0078D6)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20_LTS-339933)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -76,7 +76,7 @@ agy plugin list
 插件默认装到 `~/.gemini/config/plugins/diffatlas/`，所有工作区与左侧全局栏都能唤起。
 
 **方式二：Release 离线包（不依赖 CLI）**
-下载 `diffatlas-plugin-v0.1.2.zip`（Windows）或 `.tar.gz`（macOS/Linux），校验 `.sha256` 后，把解压出的 `diffatlas/` 放进 `~/.gemini/config/plugins/`，再到 **Customizations > Installed** 确认就绪。
+下载 `diffatlas-plugin-v0.2.0.zip`（Windows）或 `.tar.gz`（macOS/Linux），校验 `.sha256` 后，把解压出的 `diffatlas/` 放进 `~/.gemini/config/plugins/`，再到 **Customizations > Installed** 确认就绪。
 
 **方式三：源码构建（开发者）**
 ```bash
@@ -91,7 +91,7 @@ cd DiffAtlas && npm install && npm run verify
 
 - **文件级而非编译器级**：影响图基于静态解析，精确类型检查与符号重命名仍交给编译器 / LSP 完成
 - **时光机只覆盖文件编辑类工具**（`write_file` / `edit_file` / `replace_file_content`），终端命令的改动不纳入快照
-- **超大 Monorepo** 建议按子包分别打开，避免一次性全量扫描
+- **超大 Monorepo**：默认执行 **20,000 文件**硬上限（`DIFFATLAS_MAX_FILES`）与扫描超时熔断（`DIFFATLAS_TOOL_TIMEOUT_MS`），建议将 `workspacePath` 指向具体子包目录分别打开
 
 完整适用范围与已知不足：[SCOPE_AND_LIMITATIONS](./docs/SCOPE_AND_LIMITATIONS.zh-CN.md)
 

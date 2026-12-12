@@ -20,6 +20,7 @@ const fixed: Readonly<Record<string, string>> = {
   dynamic_alias_candidate: '可能的动态别名',
   unresolved_import: '未解析的导入',
   'Git status timed out (>3.5s); degraded to filesystem-only workspace scan.': '读取 Git 状态超时（超过 3.5 秒），当前仅显示文件系统扫描结果。',
+  'Git status exceeded the output limit. Scanned files without Git change information.': 'Git 状态输出超出上限。本次扫描不含 Git 变更信息。',
   'App bridge is not connected.': '尚未连接宿主。',
   'Current view has no side pane (e.g. Global Sidebar view); showing inline preview instead.': '当前视图无法打开侧面板，已切换到内联预览。',
   'Host does not implement toggle-aux-pane (-32601); showing inline preview instead.': '宿主未提供 toggle-aux-pane（-32601），已切换到内联预览。',
@@ -56,6 +57,8 @@ const fixed: Readonly<Record<string, string>> = {
 };
 
 const parameterized: readonly [RegExp, string][] = [
+  [/^(?:Error: )?Workspace scan timed out after (\d+) ms\. Set workspacePath to a smaller subproject or increase DIFFATLAS_TOOL_TIMEOUT_MS and restart the MCP server\.$/, '工作区扫描超时（$1 毫秒）。请在工作区路径（workspacePath）中打开较小的子项目，或调高 DIFFATLAS_TOOL_TIMEOUT_MS 并重启 MCP 服务。'],
+  [/^(?:Error: )?Workspace has at least (\d+) eligible files \(limit (\d+)\)\. Set workspacePath to a smaller subproject\. targetFiles only selects the starting points for analysis\.$/, '工作区至少有 $1 个待扫描文件，超过 $2 个的上限。请在工作区路径（workspacePath）中打开较小的子项目。targetFiles 只选择影响分析的起点。'],
   [/^Scope drift notice: (\d+) files modified across (\d+) top-level module\(s\) \(threshold: ([\d.]+)\)\. Consider reviewing or checkpointing before further edits\.$/, '改动范围提醒：已修改 $1 个文件，涉及 $2 个顶层模块（提醒阈值为 $3 个文件）。建议先检查改动或创建检查点，再继续编辑。'],
   [/^Cross-module drift notice: changes span (\d+) distinct top-level directories \((.*)\)\. Verify cross-boundary impact\.$/, '跨模块改动提醒：变更涉及 $1 个顶层目录（$2）。请核查这些目录之间的依赖是否受到影响。'],
   [/^Git status unavailable \((.*)\); degraded to filesystem-only workspace scan\.$/, '无法读取 Git 状态（$1），当前仅显示文件系统扫描结果。'],

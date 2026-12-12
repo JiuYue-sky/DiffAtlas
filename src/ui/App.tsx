@@ -41,6 +41,7 @@ const VALID_TABS: readonly WorkbenchTab[] = ['impact', 'files', 'timemachine', '
 const DEFAULT_PREVIEW_RATIO = 42;
 const MIN_PREVIEW_RATIO = 20;
 const MAX_PREVIEW_RATIO = 80;
+const SCAN_REQUEST_MS = Number(document.querySelector<HTMLMetaElement>('meta[name="diffatlas-scan-request-ms"]')?.content) || 10_000;
 
 function clampPreviewRatio(val: number): number {
   if (!Number.isFinite(val)) return DEFAULT_PREVIEW_RATIO;
@@ -204,19 +205,21 @@ export function App(): React.ReactElement {
     async (explicitWorkspace?: string, targetFiles?: string[], forceRefresh = false) => {
       if (!shell.client || !shell.capabilities.canCallServerTools) return;
       const reqSeq = ++refreshSeqRef.current;
+      setStatusBanner(null);
       setLoadingWorkspace(true);
       setBusyAction(true);
       const res = await shell.client.callTool<WorkbenchStructuredData>('app_get_workbench_state', {
         ...(explicitWorkspace ? { workspacePath: explicitWorkspace } : {}),
         ...(targetFiles && targetFiles.length > 0 ? { targetFiles } : {}),
         ...(forceRefresh ? { forceRefresh: true } : {}),
-      });
+      }, SCAN_REQUEST_MS);
       // Discard out-of-order stale response if user switched workspace again while in flight
       if (reqSeq !== refreshSeqRef.current) return;
       choosingWorkspaceRef.current = false;
       setBusyAction(false);
       setLoadingWorkspace(false);
       if (res.ok && res.data) {
+        shell.clearToolError();
         const nextRoot = workspaceRootOf(res.data);
         if (chosenWorkspaceRef.current && nextRoot) chosenWorkspaceRef.current = nextRoot;
         resetTransientSelectionIfWorkspaceChanged(nextRoot);
@@ -267,7 +270,7 @@ export function App(): React.ReactElement {
   // Fast auto-bootstrap ONLY when no host `open_workbench` call is already delivering `toolresult`
   useEffect(() => {
     if (!shell.isConnected || !shell.client || !shell.capabilities.canCallServerTools) return;
-    if (!workbench && !shell.isToolRunning) {
+    if (!workbench && !shell.isToolRunning && !shell.toolError && !shell.cancelledReason) {
       const timer = setTimeout(() => {
         if (!chosenWorkspaceRef.current) void refreshState();
       }, 120);
@@ -282,7 +285,7 @@ export function App(): React.ReactElement {
       }
     }
     return undefined;
-  }, [shell.isConnected, shell.client, shell.capabilities.canCallServerTools, shell.isToolRunning, workbench, refreshState]);
+  }, [shell.isConnected, shell.client, shell.capabilities.canCallServerTools, shell.isToolRunning, shell.toolError, shell.cancelledReason, workbench, refreshState]);
 
   const workspace = workbench?.workspace ?? null;
   const impact = workbench?.impact ?? null;
@@ -487,7 +490,7 @@ export function App(): React.ReactElement {
     const res = await shell.client.callTool<{ impact: DiffImpactReport; generatedAt: string }>('app_analyze_impact', {
       workspacePath: activeWorkspaceRoot,
       targetFiles: [relPath],
-    });
+    }, SCAN_REQUEST_MS);
     if (reqSeq !== refreshSeqRef.current) return;
     setBusyAction(false);
     if (res.ok && res.data?.impact) {
